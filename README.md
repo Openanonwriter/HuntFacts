@@ -400,6 +400,8 @@ Exit code: 0 nothing at Medium or above, 1 Medium or High findings, 2 Critical, 
 
 ```
 cargo test                                             # the portable parts on any OS; on Windows also the live tests
+# build.rs gives HuntFacts.exe its file details and manifest: it needs rc.exe (Windows SDK) for
+# MSVC builds or windres (mingw-w64 binutils) for GNU builds, and warns if it finds neither.
 powershell -NoProfile -File scripts\prove.ps1          # Windows: every test, as user and as administrator
 cargo build --release --target x86_64-pc-windows-gnu   # HuntFacts.exe, cross-compiled (needs mingw-w64 gcc)
 ```

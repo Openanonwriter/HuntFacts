@@ -691,7 +691,10 @@ BUILT 2026-12-10 (`src/score.rs`, `src/baseline.rs`, `src/allow.rs`; not yet run
 ### Phase 10: release readiness
 State 2026-12-09: not started, with two facts in hand. Defender began removing the unsigned
 exe that day (`Trojan:Win32/Bearfoos.A!ml`, a machine-learning verdict; cause not established),
-and the owner decided on allowlisting by name and hash instead of evasion. Real-box runs so
+and the owner decided on allowlisting by name and hash instead of evasion. 2026-12-13: the
+log shows only copies dropped into a temporary folder by the agent were flagged, never the
+build itself; the program now carries its file details and a manifest (`build.rs`); signing
+and the report to Microsoft are still open (TRACKING.md section 0a). Real-box runs so
 far: one workgroup PC only.
 - Code signing decision and, if chosen, signed builds.
 - Notes for a security team: what the tool does, its hash, why an EDR may flag it. The

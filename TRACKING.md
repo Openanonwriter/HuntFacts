@@ -307,6 +307,81 @@ off on the test PC so building can go on; in production the tool is allowlisted 
 hash in ThreatDown, AVG Cloud Business and Defender. So: publish each release's SHA-256, keep
 builds few, and expect HuntFacts to report real-time protection as off on the test PC.
 
+**Update 2026-12-13: what Defender's own log says, and what was done.** The log holds nine
+events for this. HuntFacts.exe was flagged twice, both on 2026-12-09 and both as the copy the
+rcalink agent had put in its temporary folder and started (`Trojan:Win32/Bearfoos.A!ml`). The
+agent's own download was flagged on 2026-11-28 (`Bearfoos.A!ml`) and 2026-12-12
+(`Bearfoos.B!ml`). No build in `target\release` was ever flagged, on the days real-time
+protection was on or since. An on-demand scan of the current build with removal switched off
+(`MpCmdRun -Scan -ScanType 3 -File ... -DisableRemediation`) finds no threats, in place and as
+a copy in a temporary folder. So the verdict came from how the file arrived and ran (new,
+unsigned, no name or maker, dropped into a temporary folder by another new unsigned program
+and started from there), not from a signature for its contents.
+Done: the program now carries its file details (name, version, maker) and a manifest that
+asks for no elevation (`build.rs`, no crate added); `selftest` prints them, and says so
+when a build has none. Windows reads them back (`Get-Item ... .VersionInfo`).
+NOT proved: that this changes Defender's verdict. The verdict was made in the cloud at the
+moment of running, and real-time protection is off on the test PC, so it cannot be seen here.
+Still open, and the owner's to do: report the flagged files to Microsoft as wrongly detected
+(https://www.microsoft.com/wdsi/filesubmission, "Software developer"); sign releases when
+there is a code-signing certificate (none is on this PC); and have the agent keep the tool in a
+fixed folder only administrators can write to, not a temporary one, which is also what this
+tool itself reports as a fault in other software. Nothing was done to disguise the program,
+and nothing should be.
+
+**Tests with real-time protection ON, 2026-12-13** (Defender fully on, no exclusions, cloud
+protection on, engine 1.1.26110.6, signatures 1.465.62.0). Nothing was sent to anyone by
+hand; Defender's own cloud lookups ran as they always do. Each run was `--quick --skip
+drivers`, and Defender's log was read 40 to 45 seconds after each. "Control" is the build of
+the commit before `build.rs` (no file details, no manifest); "new" has both.
+
+| How it was started | Control | New |
+|---|---|---|
+| From its build folder, by the shell | not tried | no detection |
+| Copied to a temporary folder, by the shell | not tried | no detection |
+| Dropped into a new temporary folder as `tools\HuntFacts.exe` and started by a new unsigned program (the way the agent delivers it) | no detection | no detection |
+| The same, elevated | no detection | no detection |
+| From a copy marked as downloaded from the internet | no detection | no detection |
+
+Eight runs, no detection, no file removed. So the alert of 2026-12-09 is NOT reproduced by a
+new unsigned program dropping the tool into a temporary folder, by elevation, or by a
+download mark, and the file details make no visible difference here because the control is
+not flagged either. Two things in the 2026-12-09 run are not covered by these tests: the
+`drivers` section (left out of every run on the owner's instruction; it reads and hashes
+every third-party driver and reads the devices' permissions, and the flagged build was the
+first to do that), and the agent itself as the parent, which Defender had flagged for its own
+behaviour (`Behavior:Win32/DefenseEvasion.A!ml`) three minutes before it flagged the tool.
+
+**The same tests with the `drivers` section included (2026-12-13, with the owner's go-ahead).**
+Dropped by the unsigned program into a temporary folder: control and new, as a normal user and
+elevated (four runs); and the new build from its build folder, elevated. The section ran in
+full each time (488 drivers read, 68 hashed against the known-bad list, about 2 seconds).
+No detection, during the runs or in the minute after; no file removed. Thirteen runs in all
+with real-time protection on, none flagged. HuntFacts alone does not trigger Defender on this
+PC today, whatever it reads and however it is delivered.
+
+**What Defender's log says really happened** (every detection from 2026-11-28 to 2026-12-12):
+
+- 2026-11-28: the agent's download was flagged in the Downloads folder (`Bearfoos.A!ml`).
+- 2026-12-09 05:31:37 to 05:32:11: Defender flagged the agent for its BEHAVIOUR
+  (`Behavior:Win32/DefenseEvasion.A!ml`) and quarantined it. Then, at 05:34 and 05:35, it
+  flagged the two HuntFacts.exe copies in the agent's temporary folders (`Bearfoos.A!ml`).
+  The tool was convicted two to three minutes AFTER the program that dropped it, in that
+  program's folders.
+- 2026-12-12 18:59:10: Defender flagged the agent's file in Downloads (`Bearfoos.B!ml`) and
+  named HuntFacts.exe as the program involved. HuntFacts was reading that file (the
+  `downloads` section hashes unsigned programs in Downloads); Defender scanned it on that
+  read and flagged the file being read, not HuntFacts.
+
+So the alert named Bearfoos is, each time, about the agent's program or about files the agent
+had just dropped after being flagged itself. What would have to change is in the agent: what
+it does that Defender reads as defence evasion, and that it is new, unsigned and run from
+Downloads. That is outside this repository. NOT proved: the 2026-12-09 conviction is
+explained by the order of events in the log, not reproduced (the agent was not run here).
+One consequence for users of this tool, now in docs/HELP.md part 7: when HuntFacts reads a
+file that Defender considers malicious, Defender alerts and names HuntFacts as the program
+that touched it. The alert is about that file.
+
 ## 1. Built, but the check has never fired on real data
 
 A check here has only seen made-up data in the tests on the development machine. A false

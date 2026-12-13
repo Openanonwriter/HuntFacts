@@ -54,7 +54,16 @@ pub fn run() -> i32 {
         let p = system32.join(name);
         line("signature", sign::check(&p).and_then(|s| if s.trusted() { sig(&p) } else { Err(format!("a Windows file is not trusted here: {}", sig(&p).unwrap_or_default())) }));
     }
-    line("signature of this program", me.and_then(|p| sig(&p)));
+    line("signature of this program", me.clone().and_then(|p| sig(&p)));
+    // What the file says about itself (set by build.rs). A description, not proof; a build made
+    // where no resource compiler was found has none, and says so here.
+    line(
+        "file details of this program",
+        me.map(|p| match crate::win::version::info(&p) {
+            Some(i) => format!("{}, version {}, made by {}", i.description, i.version, i.company),
+            None => "NONE: this build carries no name, version or maker (see build.rs); antivirus products are more likely to misjudge it".into(),
+        }),
+    );
     line(
         "permissions of System32",
         acl::read(&system32).and_then(|sec| {

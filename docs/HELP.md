@@ -443,7 +443,15 @@ credentials readable.
   the one client it waits for; the `PIPES` record counts those. `--skip lateral` leaves the
   check out.
 - It never adds itself to an antivirus exclusion list. Antivirus products may flag an unsigned
-  build; allowlisting by name and hash is done by whoever deploys it.
+  build; allowlisting by name and hash is done by whoever deploys it. The program says what
+  it is in its file details (name, version, maker) and its manifest asks for no elevation;
+  `HuntFacts.exe selftest` prints both. It is never packed, renamed or otherwise disguised to
+  get past a product. A wrong verdict is reported to the product's maker.
+- When HuntFacts reads a file that an antivirus product considers malicious (it hashes
+  unsigned programs in download folders, drivers, and with `--ioc` running programs), the
+  product scans that file at that moment and may alert, naming HuntFacts as the program that
+  touched it. Such an alert is about the file that was read. Look at the file path in the
+  alert: if it is not `HuntFacts.exe` itself, HuntFacts has found you something.
 - **A finding is something to look at, not a verdict; no finding is not a clean bill.** WHAT RAN
   in the report says what ran and what could not be read. A check that is not listed in this
   document was not made.
