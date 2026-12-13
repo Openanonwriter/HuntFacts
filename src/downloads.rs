@@ -36,6 +36,10 @@ pub struct Deleted {
     pub when: u64,
     /// As `File::kind`, judged by the name alone.
     pub kind: &'static str,
+    /// For a deleted folder: how many files it holds and how many of them are programs or
+    /// scripts (both zero for a deleted file).
+    pub files: u64,
+    pub programs: u64,
     /// Whose Recycle Bin: the SID of the user who deleted it.
     pub by: String,
 }
@@ -77,6 +81,11 @@ pub struct Facts {
     pub files: Vec<File>,
     /// Programs and scripts deleted within the look-back window and still in a Recycle Bin.
     pub deleted: Vec<Deleted>,
+    /// Deleted in the window and still in a Recycle Bin, but not listed: personal files, and
+    /// folders with no program or script in them. Counted only.
+    pub deleted_other: u64,
+    /// The drives the stream search covered whole (`--ads full`); empty for the usual folders.
+    pub whole_drives: Vec<String>,
     /// Recent files of other kinds (documents, pictures, ...), counted only.
     pub other_recent: u64,
     /// Recent programs with a trusted signature and no download mark (installers unpacking
@@ -87,6 +96,12 @@ pub struct Facts {
     pub ordinary_streams: u64,
     pub scanned: u64,
     pub out_of_time: bool,
+}
+
+/// Files Windows itself keeps in the root of a drive: not arrivals, and some cannot be opened.
+pub fn windows_root_file(name: &str) -> bool {
+    let n = name.to_lowercase();
+    matches!(n.as_str(), "pagefile.sys" | "hiberfil.sys" | "swapfile.sys" | "bootmgr" | "bootnxt" | "bootsect.bak" | "dumpstack.log" | "dumpstack.log.tmp" | "$winre_backup_partition.marker" | "desktop.ini")
 }
 
 fn ext(name: &str) -> String {
@@ -242,7 +257,14 @@ pub fn judge(f: &Facts) -> Vec<Finding> {
             s,
         ));
     }
-    let gone: Vec<String> = f.deleted.iter().map(|d| format!("{} ({}; {} bytes; deleted {}; in the recycle bin of {})", d.path, d.kind, d.len, crate::clock::iso(d.when), d.by)).collect();
+    let gone: Vec<String> = f
+        .deleted
+        .iter()
+        .map(|d| {
+            let what = if d.kind == "folder" { format!("folder with {} file(s), {} of them programs or scripts", d.files, d.programs) } else { format!("{}; {} bytes", d.kind, d.len) };
+            format!("{} ({what}; deleted {}; in the recycle bin of {})", d.path, crate::clock::iso(d.when), d.by)
+        })
+        .collect();
     if !gone.is_empty() {
         out.push(finding(
             "HF-DL-DELETED-PROGRAMS",
@@ -382,10 +404,14 @@ mod tests {
         v1.extend(name);
         assert_eq!(parse_recycle_info(&v1), Some((path.to_string(), 9, 1_700_000_000)));
         assert_eq!((parse_recycle_info(&v2[..20]), parse_recycle_info(&[0u8; 64]), parse_recycle_info(b"")), (None, None, None));
-        let f = Facts { deleted: vec![Deleted { path: path.into(), len: 1234, when: 1_800_000_000, kind: "program", by: r"PC\ann (S-1-5-21-1-2-3-1001)".into() }], ..Default::default() };
+        let who = r"PC\ann (S-1-5-21-1-2-3-1001)";
+        let f = Facts { deleted: vec![Deleted { path: path.into(), len: 1234, when: 1_800_000_000, kind: "program", files: 0, programs: 0, by: who.into() }, Deleted { path: r"C:\Users\ann\Desktop\kit".into(), len: 9_000, when: 1_800_000_000, kind: "folder", files: 14, programs: 3, by: who.into() }], ..Default::default() };
         let got = judge(&f);
         assert_eq!((got[0].id, got[0].severity), ("HF-DL-DELETED-PROGRAMS", Severity::Info));
         assert!(got[0].evidence.starts_with(r"C:\Users\ann\Downloads\tool.exe (program; 1234 bytes; deleted 2027-01-15T08:00:00Z; in the recycle bin of PC\ann (S-1-5-21-1-2-3-1001))"), "{}", got[0].evidence);
+        assert!(got[0].evidence.contains(r"C:\Users\ann\Desktop\kit (folder with 14 file(s), 3 of them programs or scripts; deleted 2027-01-15T08:00:00Z; in the recycle bin of PC\ann (S-1-5-21-1-2-3-1001))"), "{}", got[0].evidence);
+        // Windows' own files in a drive's root are not arrivals; a program put there is.
+        assert_eq!(["pagefile.sys", "HIBERFIL.SYS", "DumpStack.log.tmp", "bootmgr", "setup.exe", "run.bat"].map(windows_root_file), [true, true, true, true, false, false]);
         // A driver file in Downloads whose hash is on the built-in list.
         let bad = File { path: r"C:\Users\ann\Downloads\x.sys".into(), kind: "program", signature: "untrusted", sha256: Some("a7261f13f11c3b845c27cfeeb1cdc6a9400090cebd8e5adbf8c506c1fd9811de".into()), when: 1_800_000_000, ..Default::default() };
         let got = judge(&Facts { files: vec![bad], ..Default::default() });

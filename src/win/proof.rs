@@ -251,6 +251,133 @@ mod tests {
     }
 
     #[test]
+    fn open_connections_agree_with_windows() {
+        // netstat before and after this tool reads the table: every connection netstat shows as
+        // established both times, to another machine, must be in what this tool read. The key
+        // is local port, remote port and process, which no two connections share.
+        let ask = || -> BTreeSet<(u16, u16, u32)> {
+            let mut rows = BTreeSet::new();
+            for family in ["TCP", "TCPv6"] {
+                let out = Command::new(system32("NETSTAT.EXE")).args(["-ano", "-p", family]).output().expect("netstat");
+                for line in String::from_utf8_lossy(&out.stdout).lines() {
+                    let w: Vec<&str> = line.split_whitespace().collect();
+                    if w.len() != 5 || w[0] != "TCP" || w[3] != "ESTABLISHED" {
+                        continue;
+                    }
+                    let port = |s: &str| s.rsplit(':').next().and_then(|p| p.parse::<u16>().ok());
+                    let remote = w[2].rsplit_once(':').map(|x| x.0.trim_matches(['[', ']']).split('%').next().unwrap_or("")).unwrap_or("");
+                    if remote.starts_with("127.") || remote == "::1" {
+                        continue;
+                    }
+                    if let (Some(l), Some(r), Ok(pid)) = (port(w[1]), port(w[2]), w[4].parse()) {
+                        rows.insert((l, r, pid));
+                    }
+                }
+            }
+            rows
+        };
+        let before = ask();
+        let ours: BTreeSet<(u16, u16, u32)> = lateral::connections().iter().map(|c| (c.local_port, c.remote_port, c.pid)).collect();
+        let after = ask();
+        let steady: BTreeSet<_> = before.intersection(&after).cloned().collect();
+        assert!(!steady.is_empty(), "netstat showed no established connection to another machine both times (an offline machine cannot prove this): {before:?} / {after:?}");
+        let missed: Vec<_> = steady.difference(&ours).collect();
+        assert!(missed.is_empty(), "netstat has these both before and after, this tool does not: {missed:?}");
+        // And each one this tool read names a process Windows knows, unless the process ended meanwhile.
+        assert!(lateral::connections().iter().filter(|c| steady.contains(&(c.local_port, c.remote_port, c.pid))).all(|c| !c.process.is_empty() || c.pid == 0));
+    }
+
+    #[test]
+    fn ssh_targets_agree_with_windows() {
+        // The signed-in user's known_hosts, read a second way: PowerShell splits the same file,
+        // and where OpenSSH's own ssh-keygen is installed it must find each name this tool lists.
+        let home = std::env::var("USERPROFILE").unwrap();
+        let file = std::path::Path::new(&home).join(".ssh").join("known_hosts");
+        let user = std::path::Path::new(&home).file_name().unwrap().to_string_lossy().to_string();
+        let ours = lateral::ssh_clients().into_iter().find(|c| c.user.eq_ignore_ascii_case(&user));
+        if !file.is_file() {
+            assert!(ours.is_none_or(|c| c.hosts.is_empty() && c.hashed == 0), "there is no known_hosts file, yet this tool lists SSH targets");
+            // Still proved here: the reader on a file as OpenSSH writes it.
+            assert_eq!(crate::lateral::parse_known_hosts("a.example,192.0.2.1 ssh-ed25519 AAAA\n|1|x|y ssh-rsa AAAA\n"), (vec!["192.0.2.1".to_string(), "a.example".into()], 1));
+            return;
+        }
+        let ours = ours.expect("known_hosts exists, so the user's SSH client must be listed");
+        let windows = set(ps_lines(&format!("[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-Content -LiteralPath '{}' | ForEach-Object {{ $_.Trim() }} | Where-Object {{ $_ -and -not $_.StartsWith('#') }} | ForEach-Object {{ $w = $_ -split '\\s+'; if ($w[0].StartsWith('@')) {{ $w[1] }} else {{ $w[0] }} }} | Where-Object {{ -not $_.StartsWith('|1|') }} | ForEach-Object {{ $_ -split ',' }} | Where-Object {{ $_ }} | Sort-Object -Unique", file.display())));
+        assert_eq!(ours.hosts.iter().cloned().collect::<BTreeSet<_>>(), windows);
+        assert!(!ours.hosts.is_empty() || ours.hashed > 0, "known_hosts exists and nothing was read from it");
+        let keygen = std::path::PathBuf::from(system32(r"OpenSSH\ssh-keygen.exe"));
+        if keygen.is_file() {
+            for host in ours.hosts.iter().filter(|h| !h.contains('*')) {
+                let found = Command::new(&keygen).args(["-F", host, "-f"]).arg(&file).output().expect("ssh-keygen");
+                assert!(found.status.success() && !found.stdout.is_empty(), "ssh-keygen does not find {host} in known_hosts");
+            }
+            let absent = Command::new(&keygen).args(["-F", "no-such-host.invalid", "-f"]).arg(&file).output().expect("ssh-keygen");
+            assert!(!absent.status.success() || absent.stdout.is_empty(), "ssh-keygen finds a host that is not there");
+        }
+    }
+
+    #[test]
+    fn sign_in_protocol_settings_and_drives_agree_with_windows() {
+        // The registry values behind the LDAP, Kerberos and NTLM checks, read by PowerShell; an
+        // absent value is "-" on both sides.
+        let f = lateral::collect();
+        let show = |v: Option<u32>| v.map_or("-".to_string(), |n| n.to_string());
+        let ours = format!("{}|{}|{}|{}|{}", show(f.ldap_client_signing), show(f.kerberos_types), show(f.ntlm_min_client), show(f.ntlm_min_server), show(f.ntlm_restrict_sending));
+        let windows = ps("function V($k, $n) { $p = Get-ItemProperty -LiteralPath $k -Name $n -ErrorAction SilentlyContinue; if ($null -eq $p) { '-' } else { [uint32]$p.$n } }; \
+            $ldap = V 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\CurrentVersion\\LDAP' 'LDAPClientIntegrity'; if ($ldap -eq '-') { $ldap = V 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\LDAP' 'LDAPClientIntegrity' }; \
+            $m = 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa\\MSV1_0'; \
+            '{0}|{1}|{2}|{3}|{4}' -f $ldap, (V 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\Kerberos\\Parameters' 'SupportedEncryptionTypes'), (V $m 'NtlmMinClientSec'), (V $m 'NtlmMinServerSec'), (V $m 'RestrictSendingNTLMTraffic')");
+        assert_eq!(ours, windows);
+        // The fixed drives and their file systems, as .NET lists them.
+        let drives = set(ps_lines("[IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' } | ForEach-Object { '{0}|{1}' -f $_.Name, $(if ($_.IsReady) { $_.DriveFormat } else { '' }) }"));
+        let ours: BTreeSet<String> = crate::win::fixed_drives().into_iter().map(|(root, fs)| format!("{}|{fs}", root.display())).collect();
+        assert_eq!(ours, drives);
+        assert!(ours.iter().any(|d| d.ends_with("|NTFS")), "{ours:?}");
+        // With --ads full the stream search names exactly the NTFS (or ReFS) ones among them.
+        let mut errors = Vec::new();
+        let searched = crate::win::downloads::streams(&crate::clock::Budget::new(0), &mut errors, true);
+        let want: Vec<String> = ours.iter().filter(|d| d.ends_with("|NTFS") || d.ends_with("|ReFS")).map(|d| d.split('|').next().unwrap().to_string()).collect();
+        assert_eq!(searched.whole_drives, want);
+    }
+
+    #[test]
+    fn a_listed_account_that_is_signed_in_is_found() {
+        // The account running this test is signed in and has a profile: Windows says so (whoami).
+        // Named in a privileged list it must be found, by name and by SID; a made-up name is not.
+        let who = ps("$i = [Security.Principal.WindowsIdentity]::GetCurrent(); '{0}|{1}' -f $i.Name, $i.User.Value");
+        let (name, sid) = who.split_once('|').expect("name and SID");
+        let mut errors = Vec::new();
+        let facts = ident::collect(&mut errors);
+        for entry in [name, sid, name.rsplit('\\').next().unwrap()] {
+            let found = crate::identity::judge(&crate::identity::Facts { privileged: vec![entry.to_string()], ..facts.clone() }, crate::clock::unix_now());
+            let session = found.iter().find(|x| x.id == "HF-ID-PRIVILEGED-SESSION").unwrap_or_else(|| panic!("no session finding for {entry}"));
+            assert!(session.evidence.to_lowercase().contains(&name.to_lowercase()) && session.severity == crate::model::Severity::High, "{}", session.evidence);
+            let profile = found.iter().find(|x| x.id == "HF-ID-PRIVILEGED-PROFILE").unwrap_or_else(|| panic!("no profile finding for {entry}"));
+            assert!(profile.evidence.to_lowercase().contains(&std::env::var("USERPROFILE").unwrap().to_lowercase()), "{}", profile.evidence);
+        }
+        let other = crate::identity::judge(&crate::identity::Facts { privileged: vec!["no-such-account-here".into()], ..facts }, crate::clock::unix_now());
+        assert!(!other.iter().any(|x| matches!(x.id, "HF-ID-PRIVILEGED-SESSION" | "HF-ID-PRIVILEGED-PROFILE")));
+    }
+
+    #[test]
+    #[ignore = "needs administrator: scripts\\prove.ps1 runs it elevated"]
+    fn shadow_copies_agree_with_windows_as_admin() {
+        admin();
+        // vssadmin lists the shadow copies through the backup service itself; this tool asks WMI.
+        // Each copy has one "Shadow Copy ID: {...}" line (in English, as this is written for).
+        let out = Command::new(system32("vssadmin.exe")).args(["list", "shadows"]).output().expect("vssadmin");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains("vssadmin"), "vssadmin said nothing: {text}");
+        let windows = text.lines().filter(|l| l.contains("Shadow Copy ID: {")).count();
+        let mut errors = Vec::new();
+        let ours = harden::collect(&mut errors).shadow_copies.expect("shadow copies can be asked as administrator");
+        assert_eq!(ours.len(), windows, "{errors:?}");
+        // A time was read for each: none in the future, none before this Windows could exist.
+        let now = crate::clock::unix_now();
+        assert!(ours.iter().all(|t| *t > 1_400_000_000 && *t <= now + 86_400), "{ours:?}");
+    }
+
+    #[test]
     fn wifi_networks_agree_with_windows() {
         // netsh's list of saved networks for the adapters present, with how each is joined and
         // whether it is open, against this tool's reading of the profile files. netsh's labels

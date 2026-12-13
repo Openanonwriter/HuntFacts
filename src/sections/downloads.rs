@@ -11,7 +11,7 @@ use crate::model::Record;
 pub fn records(f: &Facts) -> Vec<Record> {
     let mut out = vec![Record {
         kind: "DOWNLOADS",
-        fields: vec![("look_back_days", Json::Int(f.days.into())), ("files_looked_at", Json::Int(f.scanned as i64)), ("listed", Json::Int(f.files.len() as i64)), ("recent_other_kinds_not_listed", Json::Int(f.other_recent as i64)), ("recent_signed_programs_without_mark_not_listed", Json::Int(f.signed_unmarked as i64)), ("ran_out_of_time", Json::Bool(f.out_of_time))],
+        fields: vec![("look_back_days", Json::Int(f.days.into())), ("files_looked_at", Json::Int(f.scanned as i64)), ("listed", Json::Int(f.files.len() as i64)), ("recent_other_kinds_not_listed", Json::Int(f.other_recent as i64)), ("deleted_listed", Json::Int(f.deleted.len() as i64)), ("deleted_other_kinds_not_listed", Json::Int(f.deleted_other as i64)), ("recent_signed_programs_without_mark_not_listed", Json::Int(f.signed_unmarked as i64)), ("ran_out_of_time", Json::Bool(f.out_of_time))],
     }];
     for x in &f.files {
         out.push(Record {
@@ -31,13 +31,13 @@ pub fn records(f: &Facts) -> Vec<Record> {
         });
     }
     for d in &f.deleted {
-        out.push(Record { kind: "DELETED", fields: vec![("path", Json::s(d.path.clone())), ("kind", Json::s(d.kind)), ("deleted", Json::s(clock::iso(d.when))), ("size", Json::Int(d.len as i64)), ("recycle_bin_of", Json::s(d.by.clone()))] });
+        out.push(Record { kind: "DELETED", fields: vec![("path", Json::s(d.path.clone())), ("kind", Json::s(d.kind)), ("deleted", Json::s(clock::iso(d.when))), ("size", Json::Int(d.len as i64)), ("files_inside", Json::Int(d.files as i64)), ("programs_or_scripts_inside", Json::Int(d.programs as i64)), ("recycle_bin_of", Json::s(d.by.clone()))] });
     }
     out
 }
 
 pub fn stream_records(f: &Facts) -> Vec<Record> {
-    let mut out = vec![Record { kind: "STREAMS", fields: vec![("files_and_folders_looked_at", Json::Int(f.scanned as i64)), ("ordinary_streams", Json::Int(f.ordinary_streams as i64)), ("other_streams", Json::Int(f.streams.len() as i64)), ("ran_out_of_time", Json::Bool(f.out_of_time))] }];
+    let mut out = vec![Record { kind: "STREAMS", fields: vec![("files_and_folders_looked_at", Json::Int(f.scanned as i64)), ("ordinary_streams", Json::Int(f.ordinary_streams as i64)), ("other_streams", Json::Int(f.streams.len() as i64)), ("whole_drives_searched", Json::s(f.whole_drives.join(", "))), ("ran_out_of_time", Json::Bool(f.out_of_time))] }];
     for s in &f.streams {
         out.push(Record { kind: "STREAM", fields: vec![("path", Json::s(s.path.clone())), ("size", Json::Int(s.len as i64)), ("content", Json::s(s.content))] });
     }
@@ -62,7 +62,7 @@ pub fn run(ctx: &Ctx, out: &mut Out) {
 pub fn run_streams(ctx: &Ctx, out: &mut Out) {
     #[cfg(windows)]
     {
-        let facts = crate::win::downloads::streams(ctx.budget, &mut out.errors);
+        let facts = crate::win::downloads::streams(ctx.budget, &mut out.errors, ctx.opts.ads_full);
         out.records = stream_records(&facts);
         out.findings = crate::downloads::judge(&facts);
         out.out_of_time = facts.out_of_time;

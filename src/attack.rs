@@ -11,6 +11,7 @@ use crate::model::{Finding, Severity};
 /// The technique's name, or "" for an id this table does not have.
 pub fn name(id: &str) -> &'static str {
     match id {
+        "T1003" => "OS Credential Dumping",
         "T1003.001" => "OS Credential Dumping: LSASS Memory",
         "T1003.002" => "OS Credential Dumping: Security Account Manager",
         "T1003.006" => "OS Credential Dumping: DCSync",
@@ -28,6 +29,7 @@ pub fn name(id: &str) -> &'static str {
         "T1046" => "Network Service Discovery",
         "T1053.005" => "Scheduled Task/Job: Scheduled Task",
         "T1059" => "Command and Scripting Interpreter",
+        "T1071" => "Application Layer Protocol",
         "T1059.001" => "Command and Scripting Interpreter: PowerShell",
         "T1068" => "Exploitation for Privilege Escalation",
         "T1070" => "Indicator Removal",
@@ -38,6 +40,7 @@ pub fn name(id: &str) -> &'static str {
         "T1070.004" => "Indicator Removal: File Deletion",
         "T1078" => "Valid Accounts",
         "T1078.001" => "Valid Accounts: Default Accounts",
+        "T1078.002" => "Valid Accounts: Domain Accounts",
         "T1078.003" => "Valid Accounts: Local Accounts",
         "T1078.004" => "Valid Accounts: Cloud Accounts",
         "T1080" => "Taint Shared Content",
@@ -57,6 +60,8 @@ pub fn name(id: &str) -> &'static str {
         "T1187" => "Forced Authentication",
         "T1190" => "Exploit Public-Facing Application",
         "T1204" => "User Execution",
+        "T1218" => "System Binary Proxy Execution",
+        "T1490" => "Inhibit System Recovery",
         "T1204.002" => "User Execution: Malicious File",
         "T1210" => "Exploitation of Remote Services",
         "T1219" => "Remote Access Software",
@@ -84,6 +89,7 @@ pub fn name(id: &str) -> &'static str {
         "T1557" => "Adversary-in-the-Middle",
         "T1557.004" => "Adversary-in-the-Middle: Evil Twin",
         "T1557.001" => "Adversary-in-the-Middle: LLMNR/NBT-NS Poisoning and SMB Relay",
+        "T1558.003" => "Steal or Forge Kerberos Tickets: Kerberoasting",
         "T1562.001" => "Impair Defenses: Disable or Modify Tools",
         "T1562.002" => "Impair Defenses: Disable Windows Event Logging",
         "T1562.004" => "Impair Defenses: Disable or Modify System Firewall",

@@ -37,6 +37,10 @@ pub fn records(f: &Facts, now: u64) -> Vec<Record> {
         Some(None) => out.push(Record { kind: "TPM", fields: vec![("present", Json::Bool(false)), ("enabled", Json::Null), ("activated", Json::Null), ("spec", Json::s(""))] }),
         None => {}
     }
+    if let Some(made) = &f.shadow_copies {
+        let when = |t: Option<&u64>| t.filter(|t| **t > 0).map_or(Json::Null, |t| Json::s(crate::clock::iso(*t)));
+        out.push(Record { kind: "SHADOWCOPIES", fields: vec![("kept", Json::Int(made.len() as i64)), ("oldest", when(made.first())), ("newest", when(made.last()))] });
+    }
     for v in f.volumes.iter().flatten() {
         out.push(Record {
             kind: "BITLOCKER",

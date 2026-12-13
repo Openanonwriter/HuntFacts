@@ -36,15 +36,19 @@ program on a real Windows PC. To test the Windows parts by hand on a throw-away 
 **Since 2026-12-12 every test has to prove its pass.** `scripts\prove.ps1` runs the tests as a
 normal user and again as administrator (one UAC prompt) and lists, test by test, where each
 passed; no test may pass without checking something, and a test in the source enforces that.
-Twenty-four of the tests compare the tool's reading with Windows' own answer. Last result on the
-development PC (2026-12-13): 174 of 181 proved, 0 failed; 6 need the planted fixtures and 1 (drivers) was
-left out on request. `docs/HELP.md` section 9 has the rules; `TRACKING.md` sections 0d and 0e the runs.
+Twenty-nine of the tests compare the tool's reading with Windows' own answer. Last result on the
+development PC (2026-12-13): 182 of 189 proved, 0 failed; 6 need the planted fixtures and 1 (drivers) was
+left out on request. `docs/HELP.md` section 9 has the rules; `TRACKING.md` sections 0d, 0e and 0f the runs.
 
 **Added 2026-12-13:** startup shortcuts are read (the entry is the program a shortcut points
 at), entries switched off in the startup list are marked and no longer reported as starting,
 Active Setup, print monitors and processors, time providers, netsh helpers, a user's logon
 script and screensaver, saved Wi-Fi networks (an open one joined by itself is a finding), two
-Remote Desktop switches, and `--jsonl` (one JSON object per line for a SIEM).
+Remote Desktop switches, and `--jsonl` (one JSON object per line for a SIEM). Later the same
+day: `--privileged-list` (your own list of accounts that must not be signed in on ordinary
+machines), the connections open at the moment of the run, each user's SSH targets, LDAP,
+Kerberos and NTLM settings, files in drive roots, deleted folders that hold programs, shadow
+copy state, and `--ads full` (hidden streams on whole drives).
 
 | Part | State |
 | --- | --- |
@@ -387,6 +391,7 @@ HuntFacts.exe --only system   named sections (--list shows them)
   --out DIR  --budget SECS  --days N  --json  --jsonl  --lines  --paths  --skip a,b
   --ioc FILE       your own indicators (hashes, names, paths, addresses), compared with what the run reads
   --allow FILE     known-good findings to leave out; --baseline FILE  a previous .json to compare with
+  --privileged-list FILE   accounts that should never be signed in here; --ads full   streams on whole drives
 ```
 
 Output is tab separated, one fact per line, with a record type first: `VERDICT`, `FINDING`,

@@ -82,6 +82,19 @@ pub struct Facts {
     pub rdp_restricted_admin: Option<u32>,
     /// The shadowing policy: 2 and 4 let sessions be controlled or watched without consent.
     pub rdp_shadow: Option<u32>,
+    /// TCP connections open at the moment of the run.
+    pub connections: Vec<Connection>,
+    /// Each user's SSH client: where it has connected and how it is set.
+    pub ssh_clients: Vec<SshClient>,
+    /// `LDAPClientIntegrity`: 0 none, 1 signs when the server can (the default), 2 always.
+    pub ldap_client_signing: Option<u32>,
+    /// Kerberos encryption types allowed by policy, as a bit mask; None when no policy sets them.
+    pub kerberos_types: Option<u32>,
+    /// Minimum session security for NTLM, as client and as server (bit masks).
+    pub ntlm_min_client: Option<u32>,
+    pub ntlm_min_server: Option<u32>,
+    /// Whether outgoing NTLM is limited: 0 or not set allows all, 1 audits, 2 refuses.
+    pub ntlm_restrict_sending: Option<u32>,
     /// Saved Wi-Fi networks, and how many profile files could not be read.
     pub wifi: Vec<Wifi>,
     pub wifi_unread: usize,
@@ -423,6 +436,96 @@ pub fn hosts_line(line: &str) -> Option<(String, String)> {
 pub fn hosts_blocks_security(names: &str) -> bool {
     let n = names.to_lowercase();
     ["windowsupdate", "update.microsoft", "microsoft.com", "wdcp.", "wd.microsoft", "defender", "smartscreen", "virustotal", "malwarebytes", "threatdown", "avg.com", "avast", "kaspersky", "eset.", "sophos", "bitdefender", "crowdstrike", "sentinelone", "symantec", "mcafee", "trendmicro"].iter().any(|w| n.contains(w))
+}
+
+/// A TCP connection that is open now, with the program holding it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Connection {
+    pub remote: String,
+    pub remote_port: u16,
+    pub local_port: u16,
+    pub pid: u32,
+    pub process: String,
+}
+
+/// Programs that come with Windows and run code or fetch files for whoever asks. Second: true
+/// for the ones that have no everyday reason to talk to the internet at all.
+pub fn launcher(process: &str) -> Option<bool> {
+    let p = process.to_lowercase();
+    let p = p.strip_suffix(".exe").unwrap_or(&p);
+    match p {
+        "mshta" | "rundll32" | "regsvr32" | "certutil" | "bitsadmin" | "wscript" | "cscript" | "msbuild" | "installutil" | "regasm" | "regsvcs" | "wmic" | "cmstp" | "odbcconf" | "forfiles" => Some(true),
+        "powershell" | "pwsh" | "cmd" | "msiexec" => Some(false),
+        _ => None,
+    }
+}
+
+/// What one user's SSH client remembers: the machines it has connected to and how it is set.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SshClient {
+    /// The profile folder's name.
+    pub user: String,
+    /// Machines named in `known_hosts`, as written there (a name, an address, or `[name]:port`).
+    pub hosts: Vec<String>,
+    /// Entries whose names are stored hashed: counted, the names cannot be read back.
+    pub hashed: usize,
+    /// Connections set up in `config`, as "alias -> user@host:port".
+    pub configured: Vec<String>,
+    /// Settings in `config` that switch a protection off, each with the hosts it applies to.
+    pub weak: Vec<String>,
+}
+
+/// The machines in a `known_hosts` file, and how many entries are hashed. Keys are not kept.
+pub fn parse_known_hosts(text: &str) -> (Vec<String>, usize) {
+    let (mut hosts, mut hashed) = (Vec::new(), 0);
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        let mut words = line.split_whitespace();
+        // An optional marker (@cert-authority, @revoked) comes before the names.
+        let Some(names) = words.next().filter(|w| !w.starts_with('@')).or_else(|| words.next()) else { continue };
+        if names.starts_with("|1|") {
+            hashed += 1;
+            continue;
+        }
+        hosts.extend(names.split(',').filter(|n| !n.is_empty()).map(str::to_string));
+    }
+    hosts.sort();
+    hosts.dedup();
+    (hosts, hashed)
+}
+
+/// The connections an SSH `config` file sets up and the protections it switches off.
+pub fn parse_ssh_config(text: &str) -> (Vec<String>, Vec<String>) {
+    // One block per `Host` line; settings before the first apply to every host.
+    let mut blocks: Vec<(String, Vec<(String, String)>)> = vec![("*".into(), Vec::new())];
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        let (key, value) = match line.split_once(|c: char| c.is_whitespace() || c == '=') {
+            Some((k, v)) => (k.to_lowercase(), v.trim().trim_start_matches('=').trim().trim_matches('"').to_string()),
+            None => continue,
+        };
+        if key == "host" || key == "match" {
+            blocks.push((if key == "match" { format!("match {value}") } else { value }, Vec::new()));
+        } else if let Some(b) = blocks.last_mut() {
+            b.1.push((key, value));
+        }
+    }
+    let (mut configured, mut weak) = (Vec::new(), Vec::new());
+    for (pattern, settings) in &blocks {
+        let get = |name: &str| settings.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
+        let scope = if pattern == "*" { "every host".to_string() } else { format!("host {pattern}") };
+        if let Some(host) = get("hostname") {
+            configured.push(format!("{pattern} -> {}{host}{}{}", get("user").map(|u| format!("{u}@")).unwrap_or_default(), get("port").map(|p| format!(":{p}")).unwrap_or_default(), get("proxyjump").map(|j| format!(" through {j}")).unwrap_or_default()));
+        }
+        if get("stricthostkeychecking").is_some_and(|v| matches!(v.to_lowercase().as_str(), "no" | "off")) {
+            weak.push(format!("StrictHostKeyChecking off for {scope}: a machine that answers in place of the real one is accepted without a question"));
+        }
+        if get("userknownhostsfile").is_some_and(|v| matches!(v.to_lowercase().as_str(), "/dev/null" | "nul")) {
+            weak.push(format!("known hosts are thrown away for {scope}: a changed machine key is never noticed"));
+        }
+        if get("forwardagent").is_some_and(|v| v.eq_ignore_ascii_case("yes")) {
+            weak.push(format!("ForwardAgent on for {scope}: whoever controls that machine can use this user's keys while the session lasts"));
+        }
+    }
+    (configured, weak)
 }
 
 /// A Wi-Fi network this machine has saved, from its profile file. The key is never read.
@@ -862,6 +965,116 @@ pub fn judge(f: &Facts) -> Vec<Finding> {
             "T1563.002",
         ));
     }
+    // Connections open now to addresses on the internet, by the program holding them.
+    let outward: Vec<&Connection> = f.connections.iter().filter(|c| crate::events::public_address(&c.remote)).collect();
+    let by_launcher: Vec<&&Connection> = outward.iter().filter(|c| launcher(&c.process).is_some()).collect();
+    if !by_launcher.is_empty() {
+        let mut items: Vec<String> = by_launcher.iter().map(|c| format!("{} (process {}) to {} port {}", c.process, c.pid, c.remote, c.remote_port)).collect();
+        items.sort();
+        items.dedup();
+        out.push(finding(
+            "HF-LAT-CONNECTION-LAUNCHER",
+            if by_launcher.iter().any(|c| launcher(&c.process) == Some(true)) { Severity::Medium } else { Severity::Low },
+            "A Windows script host or launcher holds a connection to an internet address",
+            items.join(" | "),
+            "These programs come with Windows and run code or fetch files for whoever asks, which is why intruders use them to download tools and to talk to their own servers: the traffic comes from a program every machine has and that Windows trusts. An administrator's own script does the same, and a PowerShell or command window with a tool running in it shows here too; mshta, rundll32, regsvr32, certutil and the like have next to no everyday reason to be connected to the internet.",
+            "Find out what started the program (its parent is in the processes section) and what it is talking to. If nobody can say, end the process and look at what else that address has been used for.",
+            "T1218",
+        ));
+    }
+    if !outward.is_empty() {
+        let mut programs: std::collections::BTreeMap<&str, (usize, std::collections::BTreeSet<&str>, std::collections::BTreeSet<u16>)> = std::collections::BTreeMap::new();
+        for c in &outward {
+            let e = programs.entry(if c.process.is_empty() { "(a process that had ended)" } else { c.process.as_str() }).or_default();
+            e.0 += 1;
+            e.1.insert(c.remote.as_str());
+            e.2.insert(c.remote_port);
+        }
+        let mut items: Vec<(usize, String)> = programs.iter().map(|(name, (n, addresses, ports))| (*n, format!("{name}: {n} connection(s) to {} address(es), port(s) {}", addresses.len(), ports.iter().take(6).map(u16::to_string).collect::<Vec<_>>().join(", ") + if ports.len() > 6 { ", ..." } else { "" }))).collect();
+        items.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        out.push(finding(
+            "HF-LAT-CONNECTIONS",
+            Severity::Info,
+            "Programs connected to the internet at the moment of the run",
+            items.into_iter().map(|x| x.1).collect::<Vec<_>>().join(" | "),
+            "What was talking to the outside while this report was made: one moment, not a history. A program you do not know, or one that has no reason to be online, is worth a look; the CONNECTION lines have each address.",
+            "Nothing to fix by itself.",
+            "",
+        ));
+    }
+    // Where each user's SSH client has been, and settings that switch its checks off.
+    let weak: Vec<String> = f.ssh_clients.iter().flat_map(|c| c.weak.iter().map(move |w| format!("{}: {w}", c.user))).collect();
+    if !weak.is_empty() {
+        out.push(finding(
+            "HF-LAT-SSH-CLIENT-WEAK",
+            Severity::Low,
+            "An SSH client setting switches off a protection",
+            weak.join(" | "),
+            "SSH protects a connection by remembering each machine's key and refusing a machine whose key has changed. With that check off, somebody between this machine and the other can answer in its place and take the password or the session. A forwarded agent lends this user's keys to the machine connected to.",
+            "Remove the setting from the user's .ssh\\config, or limit it to the hosts that need it.",
+            "T1557",
+        ));
+    }
+    let targets: Vec<String> = f.ssh_clients.iter().filter(|c| !c.hosts.is_empty() || c.hashed > 0 || !c.configured.is_empty()).map(|c| {
+        let mut parts = Vec::new();
+        if !c.hosts.is_empty() {
+            parts.push(format!("has connected to {}{}", c.hosts.iter().take(25).cloned().collect::<Vec<_>>().join(", "), if c.hosts.len() > 25 { format!(" and {} more (see the SSHCLIENT line)", c.hosts.len() - 25) } else { String::new() }));
+        }
+        if c.hashed > 0 {
+            parts.push(format!("{} more whose names are stored hashed", c.hashed));
+        }
+        if !c.configured.is_empty() {
+            parts.push(format!("set up: {}", c.configured.join(", ")));
+        }
+        format!("{}: {}", c.user, parts.join("; "))
+    }).collect();
+    if !targets.is_empty() {
+        out.push(finding(
+            "HF-LAT-SSH-TARGETS",
+            Severity::Info,
+            "Machines this machine's users have connected to with SSH",
+            targets.join(" | "),
+            "The list of servers a user's SSH client remembers is a map of where that user can go from here, and the first thing an intruder reads after taking the account. The credentials section says which private keys lie beside it and whether they have a passphrase.",
+            "Nothing to fix by itself. Setting HashKnownHosts yes keeps the names from being read; keys should have a passphrase.",
+            "T1021.004",
+        ));
+    }
+    // The sign-in protocols' own protections. Each is as Windows ships it unless somebody changed it.
+    if f.ldap_client_signing == Some(0) {
+        out.push(finding(
+            "HF-LAT-LDAP-SIGNING-OFF",
+            Severity::Medium,
+            "This machine never signs its directory (LDAP) traffic",
+            "LDAPClientIntegrity=0".into(),
+            "Windows signs LDAP traffic when the server can, by default. Set to none, what this machine asks a domain controller and what it is told can be changed on the way by a machine in between, and a relayed sign-in can be used to make changes in the directory in this machine's or user's name.",
+            "Set \"Network security: LDAP client signing requirements\" to Negotiate signing or Require signing.",
+            "T1557",
+        ));
+    }
+    if let Some(types) = f.kerberos_types.filter(|t| t & 0x7 != 0) {
+        let old: Vec<&str> = [(0x1, "DES-CBC-CRC"), (0x2, "DES-CBC-MD5"), (0x4, "RC4")].iter().filter(|(bit, _)| types & bit != 0).map(|(_, n)| *n).collect();
+        out.push(finding(
+            "HF-LAT-KERBEROS-OLD-ENCRYPTION",
+            if types & 0x3 != 0 { Severity::Medium } else { Severity::Low },
+            "A policy lets Kerberos use encryption that can be broken",
+            format!("SupportedEncryptionTypes={types:#x}: allows {}", old.join(", ")),
+            "A Kerberos ticket protected with DES or RC4 can be taken off the network and its password guessed offline far faster than one protected with AES; asking for such tickets on purpose is a standard way to get service account passwords.",
+            "Set \"Network security: Configure encryption types allowed for Kerberos\" to the AES types only, once every server and service account in the domain supports them.",
+            "T1558.003",
+        ));
+    }
+    let weak_ntlm: Vec<String> = [("as a client (NtlmMinClientSec)", f.ntlm_min_client), ("as a server (NtlmMinServerSec)", f.ntlm_min_server)].iter().filter_map(|(what, v)| v.filter(|v| v & 0x2000_0000 == 0).map(|v| format!("{what} = {v:#x}"))).collect();
+    if !weak_ntlm.is_empty() {
+        out.push(finding(
+            "HF-LAT-NTLM-SESSION-WEAK",
+            Severity::Low,
+            "NTLM sessions are allowed without 128-bit encryption",
+            weak_ntlm.join(" | "),
+            "Windows asks for 128-bit encryption of NTLM sessions by default. With the requirement removed, a session can be negotiated down to encryption that is quickly broken.",
+            "Set \"Network security: Minimum session security for NTLM SSP based clients\" and \"... servers\" to require NTLMv2 session security and 128-bit encryption.",
+            "T1557.001",
+        ));
+    }
     // Saved Wi-Fi networks of adapters this machine still has.
     let live: Vec<&Wifi> = f.wifi.iter().filter(|w| !w.adapter.is_empty()).collect();
     let item = |w: &&Wifi| format!("\"{}\" ({}{})", w.name, w.security(), if w.hidden { ", hidden network: this machine calls for it by name" } else { "" });
@@ -1220,5 +1433,50 @@ mod tests {
         assert_eq!(rdp(0, Some(0), Some(3)), [("HF-LAT-RDP-RESTRICTED-ADMIN", Severity::Medium)]);
         assert_eq!(rdp(1, Some(0), Some(2)), [("HF-LAT-RDP-RESTRICTED-ADMIN", Severity::Low), ("HF-LAT-RDP-SHADOW-NO-CONSENT", Severity::Medium)]);
         assert_eq!(rdp(1, None, Some(4)), [("HF-LAT-RDP-SHADOW-NO-CONSENT", Severity::Medium)]);
+    }
+
+    #[test]
+    fn connections_ssh_clients_and_protocol_settings() {
+        let c = |process: &str, pid: u32, remote: &str, port: u16| Connection { remote: remote.into(), remote_port: port, local_port: 50000, pid, process: process.into() };
+        assert_eq!([launcher("mshta.exe"), launcher("PowerShell.EXE"), launcher("cmd"), launcher("chrome.exe"), launcher("")], [Some(true), Some(false), Some(false), None, None]);
+        // A browser and a mail program online is a list; a file server on the local network is not on it.
+        let usual = Facts { rdp_deny: Some(1), connections: vec![c("browser.exe", 10, "203.0.113.5", 443), c("browser.exe", 10, "203.0.113.5", 443), c("browser.exe", 10, "2001:db8::7", 443), c("mail.exe", 11, "198.51.100.2", 993), c("System", 4, "192.168.1.20", 445)], ..Default::default() };
+        let got = judge(&usual);
+        let net: Vec<(&str, Severity, &str)> = got.iter().filter(|x| x.id.starts_with("HF-LAT-CONNECTION")).map(|x| (x.id, x.severity, x.evidence.as_str())).collect();
+        assert_eq!(net, [("HF-LAT-CONNECTIONS", Severity::Info, "browser.exe: 3 connection(s) to 2 address(es), port(s) 443 | mail.exe: 1 connection(s) to 1 address(es), port(s) 993")]);
+        // A command window online is worth a look; mshta online is worse.
+        let shell = judge(&Facts { rdp_deny: Some(1), connections: vec![c("powershell.exe", 20, "203.0.113.5", 443)], ..Default::default() });
+        assert_eq!(shell.iter().find(|x| x.id == "HF-LAT-CONNECTION-LAUNCHER").map(|x| (x.severity, x.attack, x.evidence.as_str())), Some((Severity::Low, "T1218", "powershell.exe (process 20) to 203.0.113.5 port 443")));
+        let odd = judge(&Facts { rdp_deny: Some(1), connections: vec![c("powershell.exe", 20, "203.0.113.5", 443), c("mshta.exe", 21, "203.0.113.6", 80), c("rundll32.exe", 22, "10.1.2.3", 445)], ..Default::default() });
+        assert_eq!(odd.iter().find(|x| x.id == "HF-LAT-CONNECTION-LAUNCHER").map(|x| (x.severity, x.evidence.as_str())), Some((Severity::Medium, "mshta.exe (process 21) to 203.0.113.6 port 80 | powershell.exe (process 20) to 203.0.113.5 port 443")));
+        assert!(!judge(&Facts { rdp_deny: Some(1), connections: vec![c("rundll32.exe", 22, "10.1.2.3", 445)], ..Default::default() }).iter().any(|x| x.id.starts_with("HF-LAT-CONNECTION")));
+
+        // known_hosts as OpenSSH writes it: names, addresses, a port, two key types for one host, a hashed entry, a marker.
+        let (hosts, hashed) = parse_known_hosts("# a comment\ngit.example.org,192.0.2.10 ssh-ed25519 AAAAC3Nza\ngit.example.org ecdsa-sha2-nistp256 AAAAE2Vj\n[backup.example.org]:2222 ssh-rsa AAAAB3Nz\n|1|c2FsdA==|aGFzaA== ssh-ed25519 AAAAC3Nza\n@cert-authority *.example.net ssh-ed25519 AAAAC3Nza\n\n");
+        assert_eq!((hosts, hashed), (vec!["*.example.net".to_string(), "192.0.2.10".into(), "[backup.example.org]:2222".into(), "git.example.org".into()], 1));
+        let (configured, weak) = parse_ssh_config("# mine\nForwardAgent no\n\nHost jump\n    HostName bastion.example.org\n    User ann\n    Port 2222\n\nHost lab-*\n  StrictHostKeyChecking no\n  UserKnownHostsFile=/dev/null\n\nHost db\n  hostname=10.1.2.9\n  ProxyJump jump\n  ForwardAgent yes\n");
+        assert_eq!(configured, ["jump -> ann@bastion.example.org:2222", "db -> 10.1.2.9 through jump"]);
+        assert_eq!(weak.iter().map(|w| w.split(':').next().unwrap()).collect::<Vec<_>>(), ["StrictHostKeyChecking off for host lab-*", "known hosts are thrown away for host lab-*", "ForwardAgent on for host db"]);
+        assert_eq!(parse_ssh_config("StrictHostKeyChecking off\n").1[0].split(':').next(), Some("StrictHostKeyChecking off for every host"));
+        assert_eq!(parse_ssh_config("Host a\n  StrictHostKeyChecking accept-new\n  ForwardAgent no\n"), (vec![], vec![]));
+        let client = SshClient { user: "ann".into(), hosts: vec!["192.0.2.10".into(), "git.example.org".into()], hashed: 1, configured, weak };
+        let got = judge(&Facts { rdp_deny: Some(1), ssh_clients: vec![client, SshClient { user: "bob".into(), ..Default::default() }], ..Default::default() });
+        let ssh: Vec<(&str, Severity)> = got.iter().filter(|x| x.id.starts_with("HF-LAT-SSH-")).map(|x| (x.id, x.severity)).collect();
+        assert_eq!(ssh, [("HF-LAT-SSH-CLIENT-WEAK", Severity::Low), ("HF-LAT-SSH-TARGETS", Severity::Info)]);
+        assert_eq!(got.iter().find(|x| x.id == "HF-LAT-SSH-TARGETS").unwrap().evidence, "ann: has connected to 192.0.2.10, git.example.org; 1 more whose names are stored hashed; set up: jump -> ann@bastion.example.org:2222, db -> 10.1.2.9 through jump");
+
+        // Protocol settings: as Windows ships them (seen on a real PC: LDAP 1, NTLM 0x20000000, no Kerberos policy) says nothing.
+        let ids = |f: Facts| judge(&f).iter().filter(|x| matches!(x.id, "HF-LAT-LDAP-SIGNING-OFF" | "HF-LAT-KERBEROS-OLD-ENCRYPTION" | "HF-LAT-NTLM-SESSION-WEAK")).map(|x| (x.id, x.severity, x.evidence.clone())).collect::<Vec<_>>();
+        assert_eq!(ids(Facts { rdp_deny: Some(1), ldap_client_signing: Some(1), ntlm_min_client: Some(0x2000_0000), ntlm_min_server: Some(0x2000_0000), ..Default::default() }), []);
+        assert_eq!(ids(Facts { rdp_deny: Some(1), ldap_client_signing: Some(2), kerberos_types: Some(0x18), ntlm_min_client: Some(0x2008_0000), ..Default::default() }), []);
+        assert_eq!(
+            ids(Facts { rdp_deny: Some(1), ldap_client_signing: Some(0), kerberos_types: Some(0x1c), ntlm_min_client: Some(0), ntlm_min_server: Some(0x2000_0000), ..Default::default() }),
+            [
+                ("HF-LAT-LDAP-SIGNING-OFF", Severity::Medium, "LDAPClientIntegrity=0".to_string()),
+                ("HF-LAT-KERBEROS-OLD-ENCRYPTION", Severity::Low, "SupportedEncryptionTypes=0x1c: allows RC4".to_string()),
+                ("HF-LAT-NTLM-SESSION-WEAK", Severity::Low, "as a client (NtlmMinClientSec) = 0x0".to_string()),
+            ]
+        );
+        assert_eq!(ids(Facts { rdp_deny: Some(1), kerberos_types: Some(0x1f), ..Default::default() })[0].1, Severity::Medium);
     }
 }

@@ -4,7 +4,7 @@ Kept current after every batch. "Run on a real PC" means the owner's test PC (Wi
 build 26300, workgroup, Microsoft account), through rcalink, elevated and not. README.md has
 what each run was compared with; PLAN.md has the design.
 
-Last updated: 2026-12-13 (section 0e: startup shortcuts read, the startup list's switch, Active Setup, print monitors, time providers, netsh helpers, saved Wi-Fi networks, two Remote Desktop switches, `--jsonl`; 181 tests, 174 proved). Before that: 2026-12-12, later the same day (section 0d: every test now has to prove its pass, as a normal user and as administrator, with `scripts\prove.ps1`; 20 agreement-with-Windows tests; fourteen event-log checks built and run elevated). Before that: 2026-12-12 (section 0c: the firewall default read backwards, the score, the pipe check and seven other corrections; timeline, `--ioc`, ATT&CK map and a new joined finding built and run on this machine). Before that: 2026-12-10 (WinRM listeners/TrustedHosts/CredSSP, chat-app download folders). The installed build is the newest one; its hash is in `dist/SHA256SUMS`.
+Last updated: 2026-12-13, later (section 0f: `--privileged-list`, open connections, SSH targets, sign-in protocol settings, drive roots, deleted folders, shadow copies, `--ads full`). Before that: 2026-12-13 (section 0e: startup shortcuts read, the startup list's switch, Active Setup, print monitors, time providers, netsh helpers, saved Wi-Fi networks, two Remote Desktop switches, `--jsonl`; 181 tests, 174 proved). Before that: 2026-12-12, later the same day (section 0d: every test now has to prove its pass, as a normal user and as administrator, with `scripts\prove.ps1`; 20 agreement-with-Windows tests; fourteen event-log checks built and run elevated). Before that: 2026-12-12 (section 0c: the firewall default read backwards, the score, the pipe check and seven other corrections; timeline, `--ioc`, ATT&CK map and a new joined finding built and run on this machine). Before that: 2026-12-10 (WinRM listeners/TrustedHosts/CredSSP, chat-app download folders). The installed build is the newest one; its hash is in `dist/SHA256SUMS`.
 
 **History replaced 2026-12-13.** The repository was put back as one commit so that no detail of
 the test PC stays in older versions of these notes. A commit hash named below (and in
@@ -31,6 +31,52 @@ with no bytes to recognise them by, caught because the count was predicted first
 a task file as a way up, an installer's files as downloads, a signed misnamed file missed, a
 card reader's event 104 read as "log wiped", and firewall rules for one service read as
 opening others. Each is now a unit test.
+
+## 0f. Latest run (2026-12-13, later): identity, files and network items
+
+The owner asked for the open identity, files and network items. Drivers left out of the runs
+below (the standing instruction). Nothing on the PC was changed and nothing was planted.
+
+**Built, with what this PC showed and what it was compared with**
+
+| What | Seen on this PC | Compared with Windows |
+|---|---|---|
+| `--privileged-list FILE` (`HF-ID-PRIVILEGED-SESSION`, `HF-ID-PRIVILEGED-PROFILE`, `PRIVILEGEDLIST` record) | FIRED (real, with the signed-in account put on a list): its session is High, its profile Medium; a made-up domain account on the same list is not found. A missing file stops the run (exit 3) | yes: the account Windows says is running the test (`whoami`) is found by name, by SID and by bare name; a made-up name is not (`a_listed_account_that_is_signed_in_is_found`) |
+| Open connections (`CONNECTION` records, `HF-LAT-CONNECTIONS`) | FIRED (real): 26 connections, 19 to internet addresses, by seven programs | yes: every connection `netstat` shows as established both before and after is in what the tool read (`open_connections_agree_with_windows`) |
+| `HF-LAT-CONNECTION-LAUNCHER`, `HF-JOIN-UNSIGNED-CONNECTED` | QUIET: no script host or launcher, and no unsigned user-folder program, was connected outward | unit only |
+| SSH client (`SSHCLIENT` record, `HF-LAT-SSH-TARGETS`) | FIRED (real): the user's `known_hosts` names four machines | yes: the same names as a second reading of the file, and OpenSSH's own `ssh-keygen -F` finds each (`ssh_targets_agree_with_windows`) |
+| `HF-LAT-SSH-CLIENT-WEAK` | QUIET: there is no `config` file | unit only |
+| LDAP signing, Kerberos types, NTLM session security | QUIET, rightly: LDAP client signing 1, NTLM minimum 0x20000000 both ways, no Kerberos policy: Windows' defaults | yes, value by value (`sign_in_protocol_settings_and_drives_agree_with_windows`) |
+| Drive roots in `downloads` | Two libraries lie in the root of C:, both signed and not downloaded, so counted and not listed (seen with a ten-year look-back); the page, hibernation and swap files are left out | the fixed drives and their file systems equal .NET's list (same test) |
+| Deleted folders (`HF-DL-DELETED-PROGRAMS`) | FIRED (real): three deleted folders that hold programs or scripts are listed with their counts (one holds 4,126 files); 14 other deleted things are counted, not listed | unit, plus the real case |
+| `--ads full` | RAN (real): 874,940 files and folders on C: and E: in the 90 seconds given, one unusual stream, and it says it ran out of time; the FAT32 drive is named as not searched | the drives it names equal .NET's NTFS ones (same test) |
+| Shadow copies (`SHADOWCOPIES` record, `HF-HARD-NO-SHADOW-COPIES`) | Elevated: 5 kept, the oldest from 2026-12-08, the newest from 2026-12-12; so the finding is QUIET, rightly | yes, as administrator: the same count as `vssadmin list shadows` (`shadow_copies_agree_with_windows_as_admin`) |
+
+**Not built, and why.** Work accounts and VPN profiles: this PC has neither (`dsregcmd` says
+WorkplaceJoined NO; there is no phone book file), and both would have been written from
+memory of formats never seen. `--ad`: no domain to prove it against, and it is the one option
+that sends traffic. Timestamp tampering: the cheap signs (whole-second times, creation after
+modification) are what every unpacked archive and copied file shows, so it would be noise.
+
+**Not proved.** The findings marked "unit only" have no real case here. The connection list is
+one moment: a program that connects for a second between two looks is not in it, and the
+comparison with `netstat` only covers connections that stayed open.
+
+**The proof, on the final source** (`scripts\prove.ps1 -SkipDrivers`): 189 tests. 175 passed as
+a normal user AND as administrator, 1 as a normal user only, 6 as administrator only, 0
+failed. Not proved in this run, and said so by the script: the drivers test (left out on
+request) and the 6 `planted_` tests. Eight tests are new; five are comparisons with Windows.
+
+**Elevated run of the tool** (High Mandatory Level by `whoami`): `selftest` passed;
+`--quick --skip drivers --privileged-list`: exit 1, 56 findings (0 Critical, 2 High, 14
+Medium, 19 Low, 21 Info), 12 of 13 sections in full; as lines for a SIEM, 2,171 lines. With
+administrator the `PRIVILEGEDLIST` record says other users' sessions were seen too.
+
+**One test failed once and not again.** `win::lateral::tests::this_machine` failed in one full
+run and passed in every run before and after; which assertion it was is not known (the
+output was not kept). The one check in it that a named pipe appearing mid-test could trip
+(the count from the tool's reading against a second listing) now lists the pipes before and
+after instead. Whether that was the cause is NOT established.
 
 ## 0e. Latest run (2026-12-13): the quieter places things start from, Wi-Fi, lines for a SIEM
 
@@ -611,10 +657,12 @@ after):
    which services sit behind a shared `svchost.exe` port, signed-in sessions of privileged
    accounts, ~~WinRM listeners~~ (network profile was already built; block rules/defaults and
    WinRM listeners/TrustedHosts/CredSSP built 2026-12-10; services behind svchost built and run
-   2026-12-12). Still open: signed-in sessions of privileged accounts,
+   2026-12-12). ~~Signed-in sessions of privileged accounts~~ (`--privileged-list`, built and run
+   2026-12-13). Still open:
    VPN profiles (saved Wi-Fi networks built and run 2026-12-13).
-4. **Rest of phase 6:** drive roots, ~~chat-app download folders~~ (built 2026-12-10), ~~`--ioc`~~ (built and run 2026-12-12),
-   streams on system folders, deleted folders in the Recycle Bin, shadow copies.
+4. **Rest of phase 6:** ~~drive roots,~~ ~~chat-app download folders~~ (built 2026-12-10), ~~`--ioc`~~ (built and run 2026-12-12),
+   ~~streams on system folders (`--ads full`), deleted folders in the Recycle Bin, shadow copies~~
+   (built and run 2026-12-13, section 0f). Still open: timestamp tampering signs, other hiding tricks.
 5. **Rest of phase 8:** ~~MSI installs, time changes, Defender setting changes, BITS, WMI subscriptions, application-control blocks, other group changes~~ (built 2026-12-12, section 0d), Sysmon if present, firewall profile changes, sign-ins of privileged accounts, names
    for audit subcategory ids, explicit-credential sign-ins (4648).
 6. **Escalation gaps:** DLLs a service asks for that are missing from a writable search path,
@@ -651,12 +699,16 @@ U = unit, A = agrees with Windows, F = fired on a positive case, Q = quiet on st
 | Running programs | yes | partly (the five user-place programs match `Win32_Process`) | unsigned programs in user places (real) | packaged apps were called unsigned; fixed 2026-12-10, not re-run | impostor name, vanished file, packaged-app signatures |
 | SSH | yes | yes (service state, port, firewall rule) | stopped, running, a key, an unknown listener on 22 (real, with the owner's go-ahead) | yes (none installed says so) | other makers' servers, a `Match` block, keys-only setup |
 | Listening ports | yes | yes (same ten as `Get-NetTCPConnection`) | - | yes | a risky listener |
+| Open connections | yes | yes (`netstat`, before and after) | 19 to the internet, by seven programs (real) | launcher and unsigned-program findings quiet | a launcher or unsigned program really connected outward |
+| SSH client targets and settings | yes | yes (second reading of the file; `ssh-keygen -F`) | four machines (real) | no `config`, so nothing said | a `config` with a check switched off; hashed entries |
+| Sign-in protocol settings (LDAP, Kerberos, NTLM) | yes | yes (registry, value by value) | - | yes (Windows' defaults say nothing) | any of the three set weak; a domain machine |
+| Privileged list (`--privileged-list`) | yes | yes (the signed-in account is found by name, SID and bare name) | session and profile of a listed account (real) | a made-up name is not found | a real domain administrator's session; other users' sessions (needs administrator) |
 | Listeners against the firewall | yes, plus a replay of 153 real rules | on the replay | Remote Desktop and RPC on every profile; CDPSvc and DoSvc by service (real, 2026-12-12) | yes after one fix | rule by rule against `Get-NetFirewallRule`; block rules |
 | Firewall profile defaults (hardening; sense corrected 2026-12-12) | yes | yes (netsh: all on, BlockInbound) | - | yes (no false finding) | a profile off, or `DefaultInboundAction` 0 or 1 set by policy |
 | WinRM details | yes | yes (empty on this PC) | - | yes (no false finding) | TrustedHosts wildcard, CredSSP on |
 | Share permissions | yes | - | - | - | needs a share |
-| Downloads | yes | yes | seven planted cases, one real | yes after two fixes | Outlook cache, cloud-only files, chat-app folders (need a machine with chat apps) |
-| Streams | yes | yes (`dir /r`) | three planted, one real | yes | streams on system folders |
+| Downloads (drive roots and deleted folders added 2026-12-13) | yes | yes | seven planted cases, one real; three deleted folders with programs (real) | yes after two fixes (two signed libraries in a drive root are counted, not listed) | Outlook cache, cloud-only files, chat-app folders (need a machine with chat apps) |
+| Streams | yes | yes (`dir /r`) | three planted, one real | yes | a whole-drive run (`--ads full`) given time to finish: 874,940 entries in 90 s, not all of C: |
 | Joined findings | yes | - | protection lowered after a detection (real, twice) | yes on two runs | planted cases for the other five |
 | Named pipes (single open, single-client pipes left alone) | yes (list and instance limit on this PC) | - | three pipes open to Everyone (real) | - | whether any server noticed; an elevated run |
 | Timeline | yes | every dated record is in it (138 events, 21 downloads, 25 deletions, 1 session on the full run) | 175 entries (real) | - | Security-log events (needs elevation) |
@@ -666,7 +718,7 @@ U = unit, A = agrees with Windows, F = fired on a positive case, Q = quiet on st
 | Baseline (`--baseline`) | yes | - | 1 changed, 0 new (real) | yes (0 false) | a run with real changes |
 | Allowlist (`--allow`) | yes | - | 4 suppressed, 1 partial, 2 unused rules (real) | bad files stop the run (exit 3) | - |
 | Events | yes | counts agree, now by test (`event_counts_agree_with_windows`, and elevated `security_log_agrees_with_windows_as_admin`) | services, detections, Remote Desktop, audit change, short log, protection switched off, temporary exclusions (all real) | yes after one fix (re-run 2026-12-09: no "log wiped") | cleared log, new admin, failed sign-ins in bulk; and of the 2026-12-12 checks: clock change, WMI subscription, application-control block, account deleted, lockout, other group (unit only; section 0d has the table) |
-| Tests that prove themselves (`scripts\prove.ps1`, `rules_for_tests`) | - | 20 agreement tests | the first administrator pass failed one real comparison (audit policy), since fixed | 174 of 181 pass where they could fail (2026-12-13) | 6 planted tests need a throw-away machine; the drivers test was left out on request |
+| Tests that prove themselves (`scripts\prove.ps1`, `rules_for_tests`) | - | 20 agreement tests | the first administrator pass failed one real comparison (audit policy), since fixed | 182 of 189 pass where they could fail (2026-12-13) | 6 planted tests need a throw-away machine; the drivers test was left out on request |
 | Programs (deep scan) | yes | yes | Info (real) | yes | - |
 
 ## 5. Honing list (polish, not new checks)

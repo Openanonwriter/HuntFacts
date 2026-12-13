@@ -88,6 +88,24 @@ fn volumes(errors: &mut Vec<String>) -> Option<Vec<Volume>> {
     }
 }
 
+/// When each shadow copy was made. Needs administrator.
+fn shadow_copies(errors: &mut Vec<String>) -> Option<Vec<u64>> {
+    if !may_ask("shadow copies", errors) {
+        return None;
+    }
+    match wmi::query(r"root\CIMV2", "SELECT ID, InstallDate FROM Win32_ShadowCopy", &["ID", "InstallDate"]) {
+        Ok(rows) => {
+            let mut made: Vec<u64> = rows.iter().map(|r| r[1].text().and_then(|t| crate::harden::cim_time(&t)).unwrap_or(0)).collect();
+            made.sort();
+            Some(made)
+        }
+        Err(e) => {
+            errors.push(format!("shadow copies: {e}"));
+            None
+        }
+    }
+}
+
 fn tpm(errors: &mut Vec<String>) -> Option<Option<Tpm>> {
     if !may_ask("TPM", errors) {
         return None;
@@ -281,6 +299,7 @@ pub fn collect(errors: &mut Vec<String>) -> Facts {
             .sum(),
         system_drive: std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into()),
         volumes: volumes(errors),
+        shadow_copies: shadow_copies(errors),
         tpm: tpm(errors),
         vbs_running: vbs_running(errors),
         last_update,

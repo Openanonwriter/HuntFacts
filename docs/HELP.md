@@ -58,6 +58,8 @@ Give only one of `--quick`, `--all`, `--only`. `probe` and `selftest` read only 
 | `--jsonl` | off | Prints one JSON object per line instead, for a log pipeline or a SIEM. See *Lines for a SIEM* in part 4. The files are still written. |
 | `--baseline FILE` | none | A previous HuntFacts `.json` file. Each finding is tagged new, changed or unchanged against it, and findings that are gone are listed as resolved. The report warns when the baseline is from another machine. |
 | `--allow FILE` | none | Known-good findings to leave out of the report and the score. See *The allowlist* below. |
+| `--privileged-list FILE` | none | Your own list of accounts that should never be signed in on an ordinary machine (domain administrators and the like), one per line as `DOMAIN\name`, `name` (any domain) or a SID; `#` starts a comment. A sign-in session of one of them here is `HF-ID-PRIVILEGED-SESSION` (High; Low when it is only a network sign-in, which leaves no reusable secret), a profile is `HF-ID-PRIVILEGED-PROFILE` (Medium). A file that cannot be used stops the run. |
+| `--ads full` | off | With the `streams` section: search every fixed NTFS drive for hidden data streams, not only user profiles and ProgramData. |
 | `--ioc FILE` | none | Your own indicators, compared with everything the run reads. See *Your indicators* below. |
 
 A file given to `--baseline`, `--allow` or `--ioc` is read before anything on the machine is.
@@ -103,7 +105,7 @@ machine**: the report's YOUR INDICATORS part says exactly what that was. Other f
 disks are not hashed; this is not a disk sweep.
 
 Planned and **not built** (HuntFacts refuses them by name rather than ignoring them):
-`--resume`, `--ads`, `--privileged-list`, `--ad`.
+`--resume`, `--ad`.
 
 ## 4. What comes out
 
@@ -178,7 +180,10 @@ Findings: `HF-RUN-NOT-ELEVATED`, `HF-RUN-REPORT-NOT-PROTECTED`.
 
 ### `identity` (quick)
 Local accounts and where each comes from, groups and members, password and lockout policy,
-domain and Entra join, every user right and who holds it, sign-in sessions, profiles.
+domain and Entra join, every user right and who holds it, sign-in sessions, profiles. With
+`--privileged-list`, the accounts you name are looked for among the sign-in sessions and the
+profiles. Without administrator Windows shows only your own sessions, and the
+`PRIVILEGEDLIST` record says so.
 
 | Finding | Meaning |
 |---|---|
@@ -189,6 +194,7 @@ domain and Entra join, every user right and who holds it, sign-in sessions, prof
 | `HF-ID-PRIVILEGED-GROUP-MEMBER`, `HF-ID-REMOTE-GROUP-BROAD` | Members of groups that amount to control of the machine; broad groups allowed to sign in remotely. |
 | `HF-ID-RIGHT-UNEXPECTED`, `HF-ID-RIGHT-GIVEN-BY-HAND` | A powerful user right held by somebody who should not have it; rights given to accounts that are not built in. |
 | `HF-ID-CLOUD-LINKED-ACCOUNT`, `HF-ID-DISCONNECTED-SESSION`, `HF-ID-ORPHAN-PROFILE` | Accounts that sign in with a cloud identity; sessions left open; profiles whose account is gone. |
+| `HF-ID-PRIVILEGED-SESSION`, `HF-ID-PRIVILEGED-PROFILE` | Only with `--privileged-list`: an account you named is signed in on this machine now; an account you named has a profile here, so it has signed in before. |
 
 ### `defences` (quick)
 Registered antivirus products, Microsoft Defender's state, and everything Defender is told to
@@ -211,6 +217,7 @@ application control, Office macros, root certificates, setup leftovers.
 | `HF-HARD-SECURE-BOOT-OFF`, `HF-HARD-MEMORY-INTEGRITY-OFF` | Secure Boot off; memory integrity not running. |
 | `HF-HARD-FIREWALL-OFF`, `HF-HARD-FIREWALL-ALLOWS-INBOUND`, `HF-HARD-FIREWALL-STALE-RULES`, `HF-HARD-FIREWALL-USER-FOLDER-RULES` | A firewall profile is off, or its default for inbound connections is Allow (`DefaultInboundAction` 0; not set means Block, which is Windows' default); allow rules for programs that are gone, or that sit in user-writable folders. Policy settings are read before local ones. |
 | `HF-HARD-BITLOCKER-SYSTEM-DRIVE`, `HF-HARD-BITLOCKER-DATA-DRIVES` | Drives not encrypted. |
+| `HF-HARD-NO-SHADOW-COPIES` | No earlier state of any drive is kept (asked of Windows as administrator): nothing for System Restore or "previous versions" to go back to. Common on new installations; also what a machine looks like after ransomware deleted them. |
 | `HF-HARD-INSTALL-ELEVATED`, `HF-HARD-POINT-AND-PRINT`, `HF-HARD-PASSWORD-FILES-READABLE` | Any user may install with full rights; any user may install a printer driver; the password database files are readable by users. Each is also a way up. |
 | `HF-HARD-AUTOLOGON-PASSWORD`, `HF-HARD-ANSWER-FILE-PASSWORD` | A plain-text password stored for automatic sign-in; setup answer files that still hold a password. Each is also a way up. |
 | `HF-HARD-REMOTE-REGISTRY`, `HF-HARD-TELNET`, `HF-HARD-WEBCLIENT-RUNNING` | Windows services running that should not be. |
@@ -321,6 +328,9 @@ in the `WIFI` records as leftovers and are in no finding: they are never joined.
 |---|---|
 | `HF-LAT-PUBLIC-EXPOSURE` | Remote Desktop, file sharing, RPC, remote management or a risky service is let through the firewall on public networks, from any address. |
 | `HF-LAT-RISKY-LISTENER`, `HF-LAT-LISTENERS` | A remote-control tool, database or management interface listening for other machines; the list of everything listening, each with its firewall note. |
+| `HF-LAT-SSH-TARGETS`, `HF-LAT-SSH-CLIENT-WEAK` | The machines each user's SSH client remembers (from `known_hosts` and `config`; hashed entries are counted, keys are not kept); a client setting that switches off host-key checking or lends the user's keys to the machine connected to. |
+| `HF-LAT-CONNECTIONS`, `HF-LAT-CONNECTION-LAUNCHER` | The programs connected to internet addresses at the moment of the run (one moment, not a history); a Windows script host or launcher among them (Medium for mshta, rundll32, regsvr32, certutil and their like; Low for PowerShell and the command prompt). |
+| `HF-LAT-LDAP-SIGNING-OFF`, `HF-LAT-KERBEROS-OLD-ENCRYPTION`, `HF-LAT-NTLM-SESSION-WEAK` | LDAP client signing set to none; a policy allowing DES or RC4 for Kerberos; NTLM sessions allowed without 128-bit encryption. As Windows ships them, none of these says anything. |
 | `HF-LAT-SSH-SERVER` | An SSH server is installed or running, or something listens on port 22: state, ports, whether passwords are accepted, how many keys are accepted and for whom. |
 | `HF-LAT-RDP-ON`, `HF-LAT-RDP-NO-NLA`, `HF-LAT-RDP-OLD-ENCRYPTION`, `HF-LAT-REMOTE-ASSISTANCE` | Remote Desktop accepts connections; without sign-in first; with the old encryption; Remote Assistance invitations allowed. |
 | `HF-LAT-SMB-SIGNING-NOT-REQUIRED`, `HF-LAT-SMB1`, `HF-LAT-INSECURE-GUEST`, `HF-LAT-NULL-SESSION` | File sharing without required signing; SMB 1 on; guest connections to shares; shares or pipes open without sign-in. |
@@ -338,7 +348,7 @@ in the `WIFI` records as leftovers and are in no finding: they are never joined.
 
 ### `downloads` (quick; `--days`)
 Recent programs, installers, scripts, disk images, shortcuts and archives in each user's
-Downloads, Desktop, Temp and mail attachment cache and in `C:\Users\Public`: where each came
+Downloads, Desktop, Temp and mail attachment cache and in `C:\Users\Public`, and directly in the root of each fixed drive: where each came
 from (only the site, never the full address), who signed it, its SHA-256 when unsigned; and
 programs and scripts deleted in the same period that are still in a Recycle Bin. Documents,
 pictures and other personal files are counted, never listed.
@@ -349,7 +359,7 @@ pictures and other personal files are counted, never listed.
 | `HF-DL-KNOWN-BAD-DRIVER` | A recent file is a known vulnerable or malicious driver. |
 | `HF-DL-UNSIGNED-FROM-INTERNET`, `HF-DL-CARRIER-FROM-INTERNET` | Unsigned programs, or scripts, disk images and shortcuts, that came from the internet. |
 | `HF-DL-UNSIGNED-NO-MARK` | Unsigned programs with no download mark: they arrived some other way. |
-| `HF-DL-PROGRAMS-FROM-INTERNET`, `HF-DL-DELETED-PROGRAMS` | Signed programs brought in lately; programs and scripts deleted lately. |
+| `HF-DL-PROGRAMS-FROM-INTERNET`, `HF-DL-DELETED-PROGRAMS` | Signed programs brought in lately; programs and scripts deleted lately, and deleted folders that hold programs or scripts (with how many). Other deleted things are counted. |
 
 ### `events` (quick; `--days`)
 What the event logs record in the look-back window that an intruder would cause, or that a
@@ -391,10 +401,15 @@ turning up in two places. A section that did not run contributes nothing, so the
 | `HF-JOIN-EXCLUDED-AND-ACTIVE` | An unsigned program runs or starts by itself from a place Defender is told not to scan (defences with persistence or processes). |
 | `HF-JOIN-DETECTED-STILL-ACTIVE` | A file Defender flagged is still running or still set to start (events with persistence or processes). |
 | `HF-JOIN-UNSIGNED-LISTENER` | An unsigned program from a user-writable folder is waiting for connections from the network (processes and lateral). |
+| `HF-JOIN-UNSIGNED-CONNECTED` | An unsigned program from a user-writable folder holds a connection to an internet address (processes and lateral). |
 | `HF-JOIN-DEFENCE-LOWERED-AFTER-DETECTION` | Defender's real-time protection or scanning was switched off, or an exclusion added, within an hour after Defender flagged something. Defender's own temporary exclusions do not count. The events do not say who did it. |
 
 ### `streams` (deep)
-Named data streams hidden behind files and folders in every user profile and ProgramData.
+Named data streams hidden behind files and folders in every user profile and ProgramData;
+with `--ads full`, on every fixed NTFS drive instead (Windows' own component store is left
+out, and a drive with another file system is named as not searched). A whole drive is
+hundreds of thousands of files: give it `--budget 1800` or more, and the record says whether
+it ran out of time.
 Ordinary ones are counted; any other is listed with what its first bytes are, and invisible
 characters in a stream's name are written out. Run it with `--only streams --budget 600`.
 Findings: `HF-ADS-HIDDEN-CODE` (a program or script in a stream), `HF-ADS-UNKNOWN-STREAMS`.
@@ -468,9 +483,9 @@ For reading the `.txt` data part or the JSON `records`. One line or object per f
 | Section | Record types |
 |---|---|
 | system | `OS`, `RIGHTS` |
-| identity | `ACCOUNT`, `GROUP`, `MEMBER`, `POLICY`, `JOIN`, `RIGHT`, `LOGON`, `DESKTOP`, `PROFILE` |
+| identity | `ACCOUNT`, `GROUP`, `MEMBER`, `POLICY`, `JOIN`, `RIGHT`, `LOGON`, `DESKTOP`, `PROFILE`, `PRIVILEGEDLIST` |
 | defences | `AV`, `DEFENDER`, `EXCLUSION`, `ASR`, `AGENT` |
-| hardening | `UAC`, `BOOT`, `VBS`, `FIREWALL`, `FWRULES`, `FWRULE`, `BITLOCKER`, `TPM`, `SERVICE`, `LOGGING`, `AUDIT`, `UPDATE`, `UPDATES`, `PRINTING`, `APPCONTROL`, `SCRIPTS`, `OFFICE`, `ROOTCERT` |
+| hardening | `UAC`, `BOOT`, `VBS`, `FIREWALL`, `FWRULES`, `FWRULE`, `BITLOCKER`, `SHADOWCOPIES`, `TPM`, `SERVICE`, `LOGGING`, `AUDIT`, `UPDATE`, `UPDATES`, `PRINTING`, `APPCONTROL`, `SCRIPTS`, `OFFICE`, `ROOTCERT` |
 | software | `SOFTWARE`, `PROGRAM`, `PACKAGE` |
 | drivers | `DRIVERS`, `DRIVER` |
 | browsers | `BROWSERS`, `EXTENSION` |
@@ -478,7 +493,7 @@ For reading the `.txt` data part or the JSON `records`. One line or object per f
 | processes | `PROCESSES`, `PROCESS` |
 | environment | `ENV`, `PATHENTRY` |
 | credentials | `LSA`, `ADMINSIGNS`, `GPPPASSWORD`, `CREDSTORE` |
-| lateral | `NETSETTINGS`, `SSH`, `NETWORK`, `WIFI`, `SHARE`, `SHAREACCESS`, `LISTEN`, `PIPES`, `WEAKPIPE` |
+| lateral | `NETSETTINGS`, `SSH`, `SSHCLIENT`, `CONNECTION`, `NETWORK`, `WIFI`, `SHARE`, `SHAREACCESS`, `LISTEN`, `PIPES`, `WEAKPIPE` |
 | downloads | `DOWNLOADS`, `DOWNLOAD`, `DELETED` |
 | events | `EVENTS`, `EVENT` |
 | streams | `STREAMS`, `STREAM` |
@@ -528,7 +543,11 @@ event log reader, its shortcut object, CIM, .NET) and requires the same answer a
 own reading: firewall profiles and rules, local accounts and administrators, Defender's state
 and exclusions, signatures, SHA-256, listening ports, running programs, named pipes, event
 counts, folder permissions, browser extensions, saved credentials, what every Start Menu
-shortcut starts, which startup entries are switched off, the saved Wi-Fi networks, and as
-administrator the audit policy, user rights, the Security log, Secure Boot and disk
+shortcut starts, which startup entries are switched off, the saved Wi-Fi networks, the open
+connections (`netstat`, asked before and after), the SSH client's known machines (and
+OpenSSH's own `ssh-keygen` where it is installed), the sign-in protocol settings, the fixed
+drives, that a listed account which is signed in is found, and as
+administrator the audit policy, user rights, the Security log, shadow copies (`vssadmin`),
+Secure Boot and disk
 protection. A test in `src\run.rs` writes a real run as SIEM lines and has Windows read every
 line back. They change nothing; two of them write one temporary file each and remove it.

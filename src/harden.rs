@@ -118,6 +118,16 @@ pub struct Macro {
     pub source: &'static str,
 }
 
+/// A time as WMI writes it, `20261210123456.000000-480` (local time, then minutes from UTC),
+/// as seconds since 1970.
+pub fn cim_time(s: &str) -> Option<u64> {
+    let d = s.get(..14).filter(|d| d.bytes().all(|b| b.is_ascii_digit()))?;
+    let local = crate::clock::parse_iso(&format!("{}-{}-{}T{}:{}:{}Z", &d[..4], &d[4..6], &d[6..8], &d[8..10], &d[10..12], &d[12..14]))? as i64;
+    // The offset is what local time is ahead of UTC by; "***" means the time is already UTC.
+    let offset: i64 = s.get(21..).and_then(|o| o.parse().ok()).unwrap_or(0);
+    u64::try_from(local - offset * 60).ok()
+}
+
 /// "12/3/2026", "20261203" or a 16-digit hexadecimal file time, as Windows reports the day an
 /// update was installed: seconds since 1970 at the start of that day (UTC).
 pub fn parse_installed_on(s: &str) -> Option<u64> {
@@ -194,6 +204,9 @@ pub struct Facts {
     /// "C:" on nearly every machine.
     pub system_drive: String,
     pub volumes: Option<Vec<Volume>>,
+    /// When each shadow copy (an earlier state of a drive that Windows keeps) was made, as
+    /// seconds since 1970. None: could not be asked (it needs administrator).
+    pub shadow_copies: Option<Vec<u64>>,
     /// Outer None: could not be asked. Inner None: asked, and there is no TPM.
     pub tpm: Option<Option<Tpm>>,
     /// The security services virtualization-based security is running now: 1 Credential Guard,
@@ -491,6 +504,20 @@ pub fn judge(f: &Facts, now: u64) -> Vec<Finding> {
         ));
     }
 
+    // Earlier states of the drives (shadow copies): what "previous versions" and System Restore
+    // go back to, and what ransomware deletes first.
+    if f.shadow_copies.as_ref().is_some_and(|s| s.is_empty()) {
+        out.push(finding(
+            "HF-HARD-NO-SHADOW-COPIES",
+            Severity::Info,
+            "No earlier state of any drive is kept (no shadow copies)",
+            "Windows lists no shadow copy",
+            "Shadow copies are what System Restore and a file's \"previous versions\" go back to. With none, a file that is encrypted, overwritten or deleted can only come back from a backup kept elsewhere. System protection is off on many new installations, so none is common; it is also what a machine looks like after ransomware has run its first step, which is to delete them. The events section says whether a backup was deleted or a log cleared in the look-back window.",
+            "If this machine has no other backup, turn system protection on for the system drive (System Properties > System Protection), or better, back it up to somewhere it cannot write to.",
+            "T1490",
+            "",
+        ));
+    }
     if let Some(vols) = &f.volumes {
         let os = vols.iter().find(|v| v.kind == Some(0)).or_else(|| vols.iter().find(|v| v.drive.eq_ignore_ascii_case(&f.system_drive)));
         if os.is_none_or(|v| v.protection != Some(1)) {
@@ -967,5 +994,18 @@ mod tests {
         let mut f = healthy();
         f.rules = Some(vec![locked]);
         assert_eq!(ids(&f), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn shadow_copies_and_wmi_times() {
+        // A time as WMI gives it: local time, then how many minutes local time is ahead of UTC.
+        assert_eq!(cim_time("20261210123456.000000-480").map(crate::clock::iso), Some("2026-12-10T20:34:56Z".to_string()));
+        assert_eq!(cim_time("20260701080000.123456+120").map(crate::clock::iso), Some("2026-07-01T06:00:00Z".to_string()));
+        assert_eq!(cim_time("20260701080000.000000+000").map(crate::clock::iso), Some("2026-07-01T08:00:00Z".to_string()));
+        assert_eq!((cim_time(""), cim_time("not a time at all, only text"), cim_time("2026")), (None, None, None));
+        // None kept, when it could be asked: said. Some kept, or not asked: nothing said.
+        let ids = |s: Option<Vec<u64>>| judge(&Facts { shadow_copies: s, ..healthy() }, 1_800_000_000).iter().filter(|x| x.id == "HF-HARD-NO-SHADOW-COPIES").map(|x| (x.severity, x.attack)).collect::<Vec<_>>();
+        assert_eq!(ids(Some(vec![])), [(Severity::Info, "T1490")]);
+        assert_eq!((ids(Some(vec![1_799_000_000])), ids(None)), (vec![], vec![]));
     }
 }

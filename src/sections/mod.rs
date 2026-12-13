@@ -27,6 +27,8 @@ pub struct Ctx<'a> {
     pub budget: &'a Budget,
     /// None when it could not be determined.
     pub elevated: Option<bool>,
+    /// The accounts named in `--privileged-list`; empty when none was given.
+    pub privileged: &'a [String],
 }
 
 /// What a section hands back. An error is one thing that could not be read; the section goes on.

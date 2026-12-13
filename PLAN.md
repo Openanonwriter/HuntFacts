@@ -214,13 +214,13 @@ HuntFacts.exe probe sig|acl|hash  BUILT: one building block on given paths
   --out DIR          where the two files go (default: the tool's own folder)
   --budget SECS      stop and save progress after this long (default 45)
   --days N           look-back for files and events (default 30)
-  --ads full         NOT BUILT: every fixed NTFS volume instead of the default folders
+  --ads full         every fixed NTFS volume instead of the default folders (built 2026-12-13)
   --json             print the JSON document to stdout instead of the summary
   --allow FILE       BUILT 2026-12-10: known-good items to leave out of the findings
   --ioc FILE         BUILT 2026-12-12: SHA-256s, certificate thumbprints, file names, paths,
                      domains, addresses and text to match against every record; running and
                      self-starting programs are hashed for it
-  --privileged-list FILE   NOT BUILT: sign-in names to treat as privileged
+  --privileged-list FILE   sign-in names to treat as privileged (built 2026-12-13)
   --ad               NOT BUILT: query the domain over LDAP (off by default)
   --baseline FILE    BUILT 2026-12-10: an earlier JSON; report only what is new or changed
 (Every option the tool has today, with defaults and limits: docs/HELP.md.)
@@ -282,8 +282,10 @@ longer counts as "ran in full".
 - User rights assignments: SeDebug, SeImpersonate, SeBackup, SeRestore, SeTakeOwnership,
   SeLoadDriver, remote logon rights.
 - Entra evidence: Entra role SIDs in local Administrators (built: any S-1-12-1 SID there is an
-  Info finding). NOT BUILT: signed-in work accounts and primary refresh token state; match
-  against `--privileged-list`.
+  Info finding). BUILT 2026-12-13: `--privileged-list`, matched against sign-in sessions and
+  profiles (`HF-ID-PRIVILEGED-SESSION`, `HF-ID-PRIVILEGED-PROFILE`). NOT BUILT: signed-in work
+  accounts and primary refresh token state (the test PC has no work account, so there is no
+  real data to write them from).
 - NOT BUILT: `--ad` (optional): domain users, privileged groups, stale and never-expiring accounts.
 
 ### Phase 2: defences
@@ -516,7 +518,10 @@ were read as opening others).
   is opened): path, signer, parent, session; unsigned or in a user-writable location; a
   Windows system name outside Windows' folders; file gone. NOT BUILT: command line (left out
   on purpose: it can hold secrets), account.
-- BUILT (listening ports with program, service and firewall note); NOT BUILT: open connections.
+- BUILT (listening ports with program, service and firewall note). BUILT 2026-12-13: the TCP
+  connections open at the moment of the run, by program; a Windows launcher or script host
+  connected to the internet is a finding, and so (joined with `processes`) is an unsigned
+  program from a user-writable folder.
 - BUILT 2026-12-09: `netsh portproxy` rules, hosts file, proxy and PAC settings (the script's
   site only). NOT BUILT: DNS cache, named pipes, routes.
 - BUILT: SMB signing, SMBv1, shares and their permissions (permissions never exercised: the
@@ -529,14 +534,18 @@ were read as opening others).
   listeners (added 2026-12-10). Findings: TrustedHosts wildcard or entries (Medium/Low),
   CredSSP delegation enabled (Medium/Low). NOT BUILT: credential delegation settings beyond CredSSP.
 - BUILT: NTLM level, LM hashes stored, blank passwords over the network, anonymous access.
-  NOT BUILT: NTLM restrictions, LDAP client signing, Kerberos encryption types.
+  BUILT 2026-12-13: LDAP client signing, Kerberos encryption types allowed by policy, NTLM
+  minimum session security; the outgoing NTLM restriction is recorded, not judged.
 - PARTLY: PuTTY and WinSCP sessions, Remote Desktop targets (in `credentials`). BUILT
-  2026-12-09: mapped drives. NOT BUILT: recent network targets, SSH `known_hosts` and `config`.
+  2026-12-09: mapped drives. BUILT 2026-12-13: each user's SSH `known_hosts` (names; hashed
+  entries counted) and `config` (connections set up, and settings that switch a check off).
+  NOT BUILT: recent network targets.
 - BUILT 2026-12-13: saved Wi-Fi networks (name, security, joined by itself or when asked,
   hidden), from the wireless service's profile files; the key is never read. Findings: an open
   network joined by itself (Medium), WEP/TKIP/open networks (Low), the list (Info). Profiles
   of adapters no longer present are listed as leftovers only. Counted, not judged: profiles
-  that make this machine an access point. NOT BUILT: VPN profiles, connection sharing.
+  that make this machine an access point. NOT BUILT: VPN profiles and connection sharing (the
+  test PC has neither, so there is no real data to write them from).
 - ADDED 2026-12-09, not in the first plan: SSH server (OpenSSH and others, settings, accepted
   keys); LAPS on domain machines; which network profile the last network has; exposure on the
   Public profile; a part of the report for what was checked and is in order.
@@ -559,7 +568,8 @@ State 2026-12-10: about three quarters built, as sections `downloads` (quick) an
 real PC.
 - BUILT: recent downloads in each user's Downloads, Desktop, Temp, Outlook attachment cache
   and `C:\Users\Public`. BUILT 2026-12-10: Teams (classic), Slack, Discord, Signal, Telegram and
-  Skype download folders, and `C:\PerfLogs`. NOT BUILT: drive roots.
+  Skype download folders, and `C:\PerfLogs`. BUILT 2026-12-13: what lies directly in the root
+  of each fixed drive (Windows' own files there are left out).
   BUILT per file: size, signer, real type from its first bytes, Mark of the Web (zone and
   site; ~~source URL, referrer~~ changed 2026-12-09: only the site is kept, the rest of an
   address can hold a token), SHA-256 for files without a trusted signature. Flags BUILT:
@@ -570,12 +580,15 @@ real PC.
   (the `programs` section covers user-writable places without a date filter).
 - BUILT: alternate data streams in user profiles and ProgramData; harmless streams counted,
   not listed; flags for executable header, script text, large, invisible characters in the
-  name. NOT BUILT: `--ads full`, high entropy, "in a system directory" as a flag.
+  name. BUILT 2026-12-13: `--ads full` (every fixed NTFS drive). NOT BUILT: high entropy, "in
+  a system directory" as a flag.
 - NOT BUILT: other hiding tricks: extended attributes, junctions and symlinks into odd places,
   hidden plus system attributes in user folders, names ending in a dot or space.
 - NOT BUILT: timestamp tampering signs (creation later than modification, zeroed sub-seconds).
 - PARTLY: Recycle Bin contents (BUILT for programs and scripts, names and dates; folders and
-  other kinds not listed). NOT BUILT: shadow copy state.
+  other kinds not listed). BUILT 2026-12-13: deleted folders that hold programs or scripts,
+  with how many; other deleted things counted; shadow copy state (how many, oldest, newest; in
+  `hardening`, as administrator).
 - BUILT 2026-12-12 (`src/ioc.rs`): `--ioc` matching for hashes, names, paths, domains,
   addresses and text, against every record of the run and against the SHA-256 of every running
   and self-starting program. A hash match is Critical, any other High; the report says what
@@ -588,7 +601,7 @@ network, reaches an administrator, or reaches a tenant), as section `credentials
 a real PC, where no secret value appeared in the reports.
 Presence, kind, owner and age only. Never values. (Age: NOT BUILT.)
 - PARTLY: privileged footprint: admin accounts with profiles or live sessions (in `identity`).
-  NOT BUILT: Kerberos tickets per session; privileged names from `--privileged-list`.
+  BUILT 2026-12-13: privileged names from `--privileged-list`. NOT BUILT: Kerberos tickets per session.
 - BUILT: Credential Manager (files counted; ~~entry names~~ not read 2026-12-09: listing them
   would hand the tool the stored secrets), autologon, cached logon count, WDigest, LAPS. NOT
   BUILT: `runas /savecred` as such, services and tasks running as domain accounts as a finding.

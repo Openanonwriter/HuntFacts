@@ -44,6 +44,12 @@ Options:
                     Compared with everything the run reads; running and self-starting programs
                     are hashed for it (up to 60 seconds more). A match is a finding at the top;
                     the report says what was compared, so no match is not read as clean
+  --privileged-list FILE  your own list of accounts that should never be signed in on an
+                    ordinary machine (domain administrators and the like), one per line as
+                    DOMAIN\name, name or SID. A sign-in session or a profile of one of them
+                    here becomes a finding
+  --ads full        (with the streams section) look for hidden data streams on every fixed
+                    NTFS drive, not only in user profiles and ProgramData; give it a large --budget
 
 Exit code: 0 nothing at Medium or above, 1 Medium or High findings, 2 Critical findings,
 3 bad option or a file given to --allow, --baseline or --ioc that cannot be used,
@@ -53,7 +59,7 @@ Every section and finding is described in docs/HELP.md.
 ";
 
 /// Options the plan has that this build does not: named, so a caller is told instead of ignored.
-const NOT_BUILT: &[&str] = &["--resume", "--ads", "--privileged-list", "--ad"];
+const NOT_BUILT: &[&str] = &["--resume", "--ad"];
 
 #[derive(Debug, PartialEq)]
 pub enum Mode {
@@ -95,6 +101,10 @@ pub struct Opts {
     pub allow: Option<PathBuf>,
     /// A file of the defender's own indicators to compare the machine with.
     pub ioc: Option<PathBuf>,
+    /// A file naming the accounts the defender treats as privileged.
+    pub privileged_list: Option<PathBuf>,
+    /// `--ads full`: the streams section looks at every fixed NTFS drive.
+    pub ads_full: bool,
 }
 
 fn names(v: &str) -> Vec<String> {
@@ -102,7 +112,7 @@ fn names(v: &str) -> Vec<String> {
 }
 
 pub fn parse(args: &[String]) -> Result<Opts, String> {
-    let mut o = Opts { mode: Mode::Help, pick: Pick::Quick, skip: vec![], out: None, budget_s: 45, days: 30, json: false, jsonl: false, paths: false, lines: false, probe: None, baseline: None, allow: None, ioc: None };
+    let mut o = Opts { mode: Mode::Help, pick: Pick::Quick, skip: vec![], out: None, budget_s: 45, days: 30, json: false, jsonl: false, paths: false, lines: false, probe: None, baseline: None, allow: None, ioc: None, privileged_list: None, ads_full: false };
     if args.first().is_some_and(|a| a == "probe") {
         let kind = args.get(1).map(String::as_str).unwrap_or("");
         if !["sig", "acl", "hash"].contains(&kind) || args.len() < 3 {
@@ -140,6 +150,11 @@ pub fn parse(args: &[String]) -> Result<Opts, String> {
             "--baseline" => o.baseline = Some(PathBuf::from(value(&mut i, a)?)),
             "--allow" => o.allow = Some(PathBuf::from(value(&mut i, a)?)),
             "--ioc" => o.ioc = Some(PathBuf::from(value(&mut i, a)?)),
+            "--privileged-list" => o.privileged_list = Some(PathBuf::from(value(&mut i, a)?)),
+            "--ads" => match value(&mut i, a)?.to_lowercase().as_str() {
+                "full" => o.ads_full = true,
+                other => return Err(format!("--ads takes 'full' (every fixed NTFS drive), not '{other}'")),
+            },
             "--json" => o.json = true,
             "--jsonl" => o.jsonl = true,
             // On its own it means the quick sections; with --all or --only, those.

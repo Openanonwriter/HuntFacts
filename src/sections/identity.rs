@@ -142,6 +142,18 @@ pub fn records(f: &Facts) -> Vec<Record> {
             ],
         });
     }
+    if !f.privileged.is_empty() {
+        let listed = |domain: &str, user: &str, sid: Option<&str>| crate::identity::listed(&f.privileged, domain, user, sid);
+        out.push(Record {
+            kind: "PRIVILEGEDLIST",
+            fields: vec![
+                ("accounts_named", Json::Int(f.privileged.len() as i64)),
+                ("signed_in_here_now", Json::Int(f.logons.iter().filter(|l| listed(&l.domain, &l.user, l.sid.as_deref())).count() as i64)),
+                ("with_a_profile_here", Json::Int(f.profiles.iter().filter(|p| listed("", p.name.as_deref().map(|n| n.rsplit('\\').next().unwrap_or(n)).unwrap_or(""), Some(&p.sid))).count() as i64)),
+                ("sessions_of_other_users_seen", Json::Bool(f.rights.is_some())),
+            ],
+        });
+    }
     out
 }
 
@@ -149,7 +161,8 @@ pub fn run(ctx: &Ctx, out: &mut Out) {
     let _ = ctx;
     #[cfg(windows)]
     {
-        let facts = crate::win::ident::collect(&mut out.errors);
+        let mut facts = crate::win::ident::collect(&mut out.errors);
+        facts.privileged = ctx.privileged.to_vec();
         out.records = records(&facts);
         let admins = crate::win::ident::escalation_context();
         out.records.extend(crate::identity::escalations(&facts).iter().map(|s| crate::escalate::record(s, &admins)));

@@ -48,6 +48,13 @@ pub fn records(f: &Facts) -> Vec<Record> {
             ("wifi_networks_of_adapters_no_longer_here", Json::Int(f.wifi.iter().filter(|w| w.adapter.is_empty()).count() as i64)),
             ("wifi_profiles_not_read", Json::Int(f.wifi_unread as i64)),
             ("wifi_profiles_for_this_machine_as_access_point", Json::Int(f.wifi_hosted as i64)),
+            ("connections_open", Json::Int(f.connections.len() as i64)),
+            ("connections_to_the_internet", Json::Int(f.connections.iter().filter(|c| crate::events::public_address(&c.remote)).count() as i64)),
+            ("ldap_client_signing", num(f.ldap_client_signing)),
+            ("kerberos_encryption_types_policy", num(f.kerberos_types)),
+            ("ntlm_min_client_security", num(f.ntlm_min_client)),
+            ("ntlm_min_server_security", num(f.ntlm_min_server)),
+            ("ntlm_outgoing_restriction", num(f.ntlm_restrict_sending)),
         ],
     }];
     for (name, path) in &f.shares {
@@ -75,6 +82,18 @@ pub fn records(f: &Facts) -> Vec<Record> {
     }
     for n in &f.networks {
         out.push(Record { kind: "NETWORK", fields: vec![("name", Json::s(n.name.clone())), ("set_as", Json::s(n.category)), ("last_connected", Json::s(n.last.clone()))] });
+    }
+    for c in &f.ssh_clients {
+        out.push(Record {
+            kind: "SSHCLIENT",
+            fields: vec![("user", Json::s(c.user.clone())), ("has_connected_to", Json::Arr(c.hosts.iter().map(|h| Json::s(h.clone())).collect())), ("hashed_entries", Json::Int(c.hashed as i64)), ("set_up", Json::Arr(c.configured.iter().map(|h| Json::s(h.clone())).collect())), ("protections_off", Json::Arr(c.weak.iter().map(|h| Json::s(h.clone())).collect()))],
+        });
+    }
+    for c in &f.connections {
+        out.push(Record {
+            kind: "CONNECTION",
+            fields: vec![("process", Json::s(c.process.clone())), ("pid", Json::Int(c.pid.into())), ("remote_address", Json::s(c.remote.clone())), ("remote_port", Json::Int(c.remote_port.into())), ("local_port", Json::Int(c.local_port.into())), ("internet", Json::Bool(crate::events::public_address(&c.remote)))],
+        });
     }
     for w in &f.wifi {
         out.push(Record {

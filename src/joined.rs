@@ -158,6 +158,28 @@ pub fn judge(sections: &[SectionOut]) -> Vec<Finding> {
         ));
     }
 
+    // 5b. An unsigned program from a user-writable folder that is connected to the internet now.
+    let mut talking: Vec<String> = Vec::new();
+    for c in of("CONNECTION").iter().filter(|c| text(c, "internet") == "yes") {
+        let pid = text(c, "pid");
+        if let Some(p) = processes.iter().find(|p| text(p, "pid") == pid && unsigned(p) && crate::procs::user_place(&text(p, "path"))) {
+            talking.push(format!("{} (unsigned; process {pid}) to {} port {}", text(p, "path"), text(c, "remote_address"), text(c, "remote_port")));
+        }
+    }
+    talking.sort();
+    talking.dedup();
+    if !talking.is_empty() {
+        out.push(finding(
+            "HF-JOIN-UNSIGNED-CONNECTED",
+            Severity::Medium,
+            "An unsigned program from a user-writable folder is connected to the internet",
+            talking,
+            "A program nobody vouches for, in a folder anything can write to, holding a connection to an outside address: a tool somebody downloaded and ran looks like this, and so does an implant talking to whoever controls it.",
+            "Find out what the program is and whose address that is. If nobody can say, end the process, keep the file for examination and look at how it arrived (the downloads section and the timeline).",
+            "T1071",
+        ));
+    }
+
     // 6. Protection lowered soon after Defender flagged something. Each fact is in the events
     //    section by itself; the order and the gap between them is what matters.
     const SOON: u64 = 3600;
@@ -244,7 +266,13 @@ mod tests {
             section("persistence", vec![rec("AUTORUN", &[("kind", "run key"), ("name", "Updater"), ("target", r#""C:\Users\ann\Downloads\TOOL.exe""#), ("signature", "unsigned"), ("enabled", "yes")])]),
             section("processes", vec![rec("PROCESS", &[("pid", "4242"), ("path", tool), ("signature", "unsigned")])]),
             section("events", vec![rec("EVENT", &[("id", "1116"), ("time", "2026-12-08T10:05:00.123Z"), ("detail", r"Threat Name=Trojan:Win32/Test; Path=file:_C:\Users\ann\Downloads\tool.exe process:_pid:1")])]),
-            section("lateral", vec![rec("LISTEN", &[("proto", "tcp"), ("address", "0.0.0.0"), ("port", "4444"), ("pid", "4242"), ("open_to_network", "yes"), ("firewall", "no allow rule found")])]),
+            section("lateral", vec![
+                rec("LISTEN", &[("proto", "tcp"), ("address", "0.0.0.0"), ("port", "4444"), ("pid", "4242"), ("open_to_network", "yes"), ("firewall", "no allow rule found")]),
+                // The same program holds a connection outward; one to the local network and a signed program's do not count.
+                rec("CONNECTION", &[("process", "tool.exe"), ("pid", "4242"), ("remote_address", "203.0.113.9"), ("remote_port", "443"), ("internet", "yes")]),
+                rec("CONNECTION", &[("process", "tool.exe"), ("pid", "4242"), ("remote_address", "192.168.1.9"), ("remote_port", "445"), ("internet", "no")]),
+                rec("CONNECTION", &[("process", "browser.exe"), ("pid", "77"), ("remote_address", "203.0.113.10"), ("remote_port", "443"), ("internet", "yes")]),
+            ]),
             section("events", vec![
                 // Seven minutes after the detection: counts. Defender's own temporary exclusion: does not.
                 rec("EVENT", &[("id", "5001"), ("time", "2026-12-08T10:12:30.5Z"), ("detail", "")]),
@@ -262,13 +290,15 @@ mod tests {
             ("HF-JOIN-EXCLUDED-AND-ACTIVE", Severity::High, "joined"),
             ("HF-JOIN-DETECTED-STILL-ACTIVE", Severity::High, "joined"),
             ("HF-JOIN-UNSIGNED-LISTENER", Severity::Medium, "joined"),
+            ("HF-JOIN-UNSIGNED-CONNECTED", Severity::Medium, "joined"),
             ("HF-JOIN-DEFENCE-LOWERED-AFTER-DETECTION", Severity::High, "joined"),
         ]);
         let all = judge(&loud);
         assert_eq!(all[0].evidence, r"C:\Users\ann\Downloads\tool.exe (arrived 2026-12-08T10:00:00Z, from https://dl.example; unsigned; started by run key Updater)");
         assert!(all[3].evidence.contains("still started by run key Updater") && all[3].evidence.contains("running now as process 4242"), "{}", all[3].evidence);
         assert!(all[4].evidence.ends_with("listening on tcp 4444 on 0.0.0.0; firewall: no allow rule found)"), "{}", all[4].evidence);
-        assert_eq!(all[5].evidence, r"2026-12-08T10:06:00Z an exclusion was added (Paths: C:\Users\ann\Downloads), 1 minute(s) after Defender flagged Trojan:Win32/Test at 2026-12-08T10:05:00Z | 2026-12-08T10:12:30Z real-time protection was switched off, 7 minute(s) after Defender flagged Trojan:Win32/Test at 2026-12-08T10:05:00Z");
+        assert_eq!(all[5].evidence, r"C:\Users\ann\Downloads\tool.exe (unsigned; process 4242) to 203.0.113.9 port 443");
+        assert_eq!(all[6].evidence, r"2026-12-08T10:06:00Z an exclusion was added (Paths: C:\Users\ann\Downloads), 1 minute(s) after Defender flagged Trojan:Win32/Test at 2026-12-08T10:05:00Z | 2026-12-08T10:12:30Z real-time protection was switched off, 7 minute(s) after Defender flagged Trojan:Win32/Test at 2026-12-08T10:05:00Z");
         // Protection switched off with no detection near it is the events section's finding alone.
         let alone = vec![section("events", vec![rec("EVENT", &[("id", "5001"), ("time", "2026-12-08T10:12:30Z"), ("detail", "")])])];
         assert!(judge(&alone).is_empty());

@@ -72,10 +72,17 @@ pub fn recent(days: u32, budget: &Budget, errors: &mut Vec<String>) -> Facts {
     let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
     places.push((PathBuf::from(format!(r"{drive}\Users\Public")), 2));
     places.push((PathBuf::from(format!(r"{drive}\PerfLogs")), 1));
+    // The root of each fixed drive, and only what lies directly in it: every user can put a
+    // file there on a stock Windows, and nothing an installer makes belongs there. Looked at
+    // first, so the few files there get their signatures checked before the limit is reached.
+    let roots: Vec<PathBuf> = super::fixed_drives().into_iter().map(|d| d.0).collect();
+    for root in &roots {
+        places.insert(0, (root.clone(), 0));
+    }
     let mut checked = 0u32;
     let mut hashed = 0u32;
     let mut unreadable = 0u64;
-    recycle_bins(&mut f, since);
+    recycle_bins(&mut f, since, budget);
     for (root, depth) in places {
         if !root.is_dir() {
             continue;
@@ -90,6 +97,10 @@ pub fn recent(days: u32, budget: &Budget, errors: &mut Vec<String>) -> Facts {
                 return true;
             }
             let name = e.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            // Windows' own files in a drive's root (the page and hibernation files and their like) are not arrivals.
+            if depth == 0 && crate::downloads::windows_root_file(&name) {
+                return true;
+            }
             // A cloud-only file is judged by its name alone: opening it would download it.
             let first = if e.cloud_only || e.len == 0 { Vec::new() } else { head(&e.path, 8) };
             let (kind, mismatch) = kind_of(&name, &first);
@@ -135,7 +146,7 @@ pub fn recent(days: u32, budget: &Budget, errors: &mut Vec<String>) -> Facts {
 
 /// Programs and scripts in every user's Recycle Bin on every fixed drive letter, deleted since
 /// `since`. Only the small record files are read, never the deleted files themselves.
-fn recycle_bins(f: &mut Facts, since: u64) {
+fn recycle_bins(f: &mut Facts, since: u64, budget: &Budget) {
     for letter in b'A'..=b'Z' {
         let root = PathBuf::from(format!(r"{}:\$Recycle.Bin", letter as char));
         let Ok(users) = std::fs::read_dir(&root) else { continue };
@@ -149,9 +160,34 @@ fn recycle_bins(f: &mut Facts, since: u64) {
                     continue;
                 }
                 let Some((path, len, when)) = std::fs::read(&item).ok().and_then(|b| crate::downloads::parse_recycle_info(&b)) else { continue };
+                if when < since {
+                    continue;
+                }
+                // The deleted thing itself lies beside its record, as $R with the same ending.
+                let kept = user.join(format!("$R{}", &name[2..]));
+                if std::fs::symlink_metadata(&kept).is_ok_and(|m| m.is_dir()) {
+                    // A deleted folder: what kinds of file are in it, by name alone. Nothing is opened.
+                    let (mut files, mut programs) = (0u64, 0u64);
+                    walk(&kept, 8, budget, |e| {
+                        if !e.is_dir {
+                            files += 1;
+                            let kind = kind_of(&e.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), &[]).0;
+                            programs += u64::from(!kind.is_empty() && kind != "archive");
+                        }
+                        !e.link
+                    });
+                    if programs > 0 && f.deleted.len() < 500 {
+                        f.deleted.push(crate::downloads::Deleted { path, len, when, kind: "folder", files, programs, by: by.clone() });
+                    } else {
+                        f.deleted_other += 1;
+                    }
+                    continue;
+                }
                 let kind = kind_of(path.rsplit('\\').next().unwrap_or(&path), &[]).0;
-                if when >= since && !kind.is_empty() && kind != "archive" && f.deleted.len() < 500 {
-                    f.deleted.push(crate::downloads::Deleted { path, len, when, kind, by: by.clone() });
+                if !kind.is_empty() && kind != "archive" && f.deleted.len() < 500 {
+                    f.deleted.push(crate::downloads::Deleted { path, len, when, kind, files: 0, programs: 0, by: by.clone() });
+                } else {
+                    f.deleted_other += 1;
                 }
             }
         }
@@ -182,22 +218,34 @@ pub(crate) fn streams_of(path: &Path) -> Vec<(String, u64)> {
     out
 }
 
-/// Named streams under every user profile and the shared data folders.
-pub fn streams(budget: &Budget, errors: &mut Vec<String>) -> Facts {
+/// Named streams under every user profile and the shared data folders; with `full`, on every
+/// fixed NTFS drive instead (Windows' own component store is left out: it holds hundreds of
+/// thousands of files that only Windows writes).
+pub fn streams(budget: &Budget, errors: &mut Vec<String>, full: bool) -> Facts {
     let mut f = Facts::default();
     let mut roots = profiles();
     let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
     roots.push(PathBuf::from(format!(r"{drive}\Users\Public")));
     roots.push(PathBuf::from(std::env::var("ProgramData").unwrap_or_else(|_| format!(r"{drive}\ProgramData"))));
+    let depth = if full { 40 } else { 12 };
+    if full {
+        // Streams exist only on NTFS (and ReFS): other drives are named as not searched.
+        let drives = super::fixed_drives();
+        roots = drives.iter().filter(|d| matches!(d.1.as_str(), "NTFS" | "ReFS")).map(|d| d.0.clone()).collect();
+        f.whole_drives = roots.iter().map(|r| r.display().to_string()).collect();
+        for (root, fs) in drives.iter().filter(|d| !matches!(d.1.as_str(), "NTFS" | "ReFS")) {
+            errors.push(format!("{} was not searched: its file system ({}) has no named streams", root.display(), if fs.is_empty() { "not named by Windows" } else { fs }));
+        }
+    }
     let mut unreadable = 0u64;
     for root in roots {
-        let w = walk(&root, 12, budget, |e| {
+        let w = walk(&root, depth, budget, |e| {
             if e.link {
                 return false;
             }
             // Package caches hold millions of files and nothing of the user's.
             let lower = e.path.to_string_lossy().to_lowercase();
-            if e.is_dir && (lower.ends_with(r"\node_modules") || lower.ends_with(r"\.git") || lower.ends_with(r"\windowsapps") || lower.ends_with(r"\packages") && lower.contains(r"\appdata\local\")) {
+            if e.is_dir && (lower.ends_with(r"\node_modules") || lower.ends_with(r"\.git") || lower.ends_with(r"\windowsapps") || lower.ends_with(r"\packages") && lower.contains(r"\appdata\local\") || lower.ends_with(r"\windows\winsxs") || lower.ends_with(r"\windows\servicing")) {
                 return false;
             }
             if e.cloud_only {

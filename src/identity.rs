@@ -142,6 +142,44 @@ pub struct Facts {
     pub logons: Vec<Logon>,
     pub desktops: Vec<Desktop>,
     pub profiles: Vec<Profile>,
+    /// The accounts named in `--privileged-list`: the defender's own list, empty when none was given.
+    pub privileged: Vec<String>,
+}
+
+/// The defender's own list of accounts that must not leave their sign-in secrets on ordinary
+/// machines (domain administrators and the like), one per line: `DOMAIN\name`, a bare `name`
+/// (any domain), or a SID. `#` starts a comment.
+pub fn parse_privileged(text: &str, file: &str) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    for (n, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.contains(['\t', '*', '?', '/']) || line.matches('\\').count() > 1 {
+            return Err(format!("--privileged-list: {file} line {}: '{line}' is not an account name (expected DOMAIN\\name, name or a SID)", n + 1));
+        }
+        out.push(line.to_string());
+    }
+    if out.is_empty() {
+        return Err(format!("--privileged-list: {file} names no account"));
+    }
+    out.sort_by_key(|a| a.to_lowercase());
+    out.dedup_by_key(|a| a.to_lowercase());
+    Ok(out)
+}
+
+pub fn load_privileged(path: &std::path::Path) -> Result<Vec<String>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("--privileged-list: {}: {e}", path.display()))?;
+    parse_privileged(&text, &path.display().to_string())
+}
+
+/// Whether an account is on the defender's list: by SID, by `DOMAIN\name`, or by bare name.
+pub fn listed(list: &[String], domain: &str, user: &str, sid: Option<&str>) -> bool {
+    list.iter().any(|entry| {
+        let e = entry.to_lowercase();
+        sid.is_some_and(|s| s.eq_ignore_ascii_case(&e)) || (!user.is_empty() && (e == user.to_lowercase() || e == format!("{}\\{}", domain.to_lowercase(), user.to_lowercase())))
+    })
 }
 
 /// Where an account's SID comes from.
@@ -573,6 +611,55 @@ pub fn judge(f: &Facts, now: u64) -> Vec<Finding> {
         ));
     }
 
+    // The defender's own list of privileged accounts (--privileged-list): where such an account
+    // is signed in, or has been, its sign-in secrets are on this machine for whoever controls it.
+    if !f.privileged.is_empty() {
+        let keeps_secrets = |kind: &str| !matches!(kind, "network" | "other");
+        let mut sessions: Vec<(bool, String)> = f
+            .logons
+            .iter()
+            .filter(|l| listed(&f.privileged, &l.domain, &l.user, l.sid.as_deref()))
+            .map(|l| (keeps_secrets(l.kind), format!("{}\\{}: {} sign-in{}{}", l.domain, l.user, l.kind, l.logon_time.map(|t| format!(" since {}", crate::clock::iso(t))).unwrap_or_default(), if keeps_secrets(l.kind) { "" } else { " (a network sign-in leaves no reusable secret here)" })))
+            .collect();
+        // A desktop session Windows lists for a listed account that the sign-in list did not show (it needs administrator).
+        for d in f.desktops.iter().filter(|d| listed(&f.privileged, &d.domain, &d.user, None) && !f.logons.iter().any(|l| l.user.eq_ignore_ascii_case(&d.user) && l.session_id == d.session_id)) {
+            sessions.push((true, format!("{}\\{}: desktop session {} ({})", d.domain, d.user, d.session_id, d.state)));
+        }
+        sessions.sort();
+        sessions.dedup();
+        if !sessions.is_empty() {
+            out.push(finding(
+                "HF-ID-PRIVILEGED-SESSION",
+                if sessions.iter().any(|s| s.0) { Severity::High } else { Severity::Low },
+                "An account on your privileged list is signed in on this machine",
+                sessions.iter().map(|s| s.1.clone()).collect::<Vec<_>>().join(" | "),
+                "While an account is signed in, Windows keeps what is needed to act as it (password-derived keys, tickets) in memory. Anybody who is, or becomes, administrator of this machine can take that and use the account elsewhere: this is how one compromised workstation becomes a compromised domain. A privileged account should sign in only on machines kept for administration.",
+                "Sign the account out here and change its password if this machine is not one it is meant to be used on. Keep privileged accounts to administration machines (logon restrictions, the Protected Users group).",
+                "T1003.001",
+                "",
+            ));
+        }
+        let mut profiles: Vec<String> = f
+            .profiles
+            .iter()
+            .filter(|p| listed(&f.privileged, "", p.name.as_deref().map(|n| n.rsplit('\\').next().unwrap_or(n)).unwrap_or(""), Some(&p.sid)) || p.name.as_deref().is_some_and(|n| f.privileged.iter().any(|e| e.eq_ignore_ascii_case(n))))
+            .map(|p| format!("{} -> {}{}", p.name.clone().unwrap_or_else(|| p.sid.clone()), p.path, p.last_load.map(|t| format!(" (last loaded {})", crate::clock::iso(t))).unwrap_or_default()))
+            .collect();
+        profiles.sort();
+        if !profiles.is_empty() {
+            out.push(finding(
+                "HF-ID-PRIVILEGED-PROFILE",
+                Severity::Medium,
+                "An account on your privileged list has signed in on this machine before",
+                profiles.join(" | "),
+                "A profile is made the first time an account signs in at the keyboard or over Remote Desktop. It means the account's sign-in secrets were in this machine's memory at least once, and what the account saved since (stored credentials, tokens, keys, a cached sign-in) may still be in the profile.",
+                "Decide whether the account belongs on this machine. If not: change its password, remove the profile, and look at what else happened here on the days it was used (the timeline and the events section).",
+                "T1078.002",
+                "",
+            ));
+        }
+    }
+
     // A disconnected Remote Desktop session keeps the user's sign-in secrets in memory.
     let mut left: Vec<String> = f.desktops.iter().filter(|d| d.state == "disconnected" && !d.user.is_empty()).map(|d| format!("{}\\{} (session {})", d.domain, d.user, d.session_id)).collect();
     if !left.is_empty() {
@@ -790,5 +877,39 @@ mod tests {
         assert_eq!(Join { domain: Some("CORP".into()), entra: entra("device joined"), ..Default::default() }.state(), "hybrid joined (domain and Entra)");
         assert_eq!(Join { entra: entra("device joined"), ..Default::default() }.state(), "Entra joined");
         assert_eq!(Join { entra: entra("workplace registered"), ..Default::default() }.state(), "workgroup, Entra registered");
+    }
+
+    #[test]
+    fn the_defenders_own_privileged_accounts() {
+        // The file: names, a SID, comments, a Notepad byte-order mark; the same account twice is one.
+        let list = parse_privileged("\u{feff}# tier 0\r\nCORP\\da-ann\r\nbreakglass   # any domain\r\nS-1-5-21-9-9-9-500\r\ncorp\\DA-ANN\r\n\r\n", "list.txt").unwrap();
+        assert_eq!(list, ["breakglass", "CORP\\da-ann", "S-1-5-21-9-9-9-500"]);
+        assert!(parse_privileged("# nothing\n", "list.txt").unwrap_err().contains("names no account"));
+        assert!(parse_privileged("CORP\\ops\\x\n", "list.txt").unwrap_err().contains("line 1"));
+        assert!(parse_privileged("da-*\n", "list.txt").unwrap_err().contains("is not an account name"));
+        assert_eq!(
+            [listed(&list, "CORP", "DA-Ann", None), listed(&list, "OTHER", "da-ann", None), listed(&list, "PC", "Breakglass", None), listed(&list, "X", "y", Some("s-1-5-21-9-9-9-500")), listed(&list, "CORP", "", None), listed(&[], "CORP", "da-ann", None)],
+            [true, false, true, true, false, false]
+        );
+        let logon = |domain: &str, user: &str, kind: &'static str, session: u32| Logon { user: user.into(), domain: domain.into(), sid: Some("S-1-5-21-9-9-9-1104".into()), kind, session_id: session, logon_time: Some(1_781_000_000), package: "Kerberos".into() };
+        let profile = |sid: &str, name: &str| Profile { sid: sid.into(), name: Some(name.into()), path: format!(r"C:\Users\{}", name.rsplit('\\').next().unwrap()), folder_exists: true, loaded: false, last_load: None };
+        let f = Facts {
+            logons: vec![logon("CORP", "da-ann", "remote desktop", 2), logon("CORP", "da-ann", "network", 0), logon("CORP", "carol", "interactive", 1)],
+            desktops: vec![Desktop { session_id: 3, station: String::new(), user: "breakglass".into(), domain: "PC".into(), state: "disconnected" }, Desktop { session_id: 2, station: "RDP-Tcp#0".into(), user: "da-ann".into(), domain: "CORP".into(), state: "active" }],
+            profiles: vec![profile("S-1-5-21-9-9-9-1104", "CORP\\da-ann"), profile("S-1-5-21-9-9-9-1200", "CORP\\carol"), profile("S-1-5-21-9-9-9-500", "CORP\\Administrator")],
+            privileged: list.clone(),
+            ..Default::default()
+        };
+        let got = judge(&f, 1_781_100_000);
+        let hit = got.iter().find(|x| x.id == "HF-ID-PRIVILEGED-SESSION").expect("the session finding");
+        assert_eq!((hit.severity, hit.attack), (Severity::High, "T1003.001"));
+        let since = crate::clock::iso(1_781_000_000);
+        assert_eq!(hit.evidence, format!("CORP\\da-ann: network sign-in since {since} (a network sign-in leaves no reusable secret here) | CORP\\da-ann: remote desktop sign-in since {since} | PC\\breakglass: desktop session 3 (disconnected)"));
+        let prof = got.iter().find(|x| x.id == "HF-ID-PRIVILEGED-PROFILE").expect("the profile finding");
+        assert_eq!((prof.severity, prof.evidence.as_str()), (Severity::Medium, r"CORP\Administrator -> C:\Users\Administrator | CORP\da-ann -> C:\Users\da-ann"));
+        // Only a network sign-in: said, one step lower. No list: nothing at all.
+        let net = judge(&Facts { logons: vec![logon("CORP", "da-ann", "network", 0)], privileged: list, ..Default::default() }, 1_781_100_000);
+        assert_eq!(net.iter().find(|x| x.id == "HF-ID-PRIVILEGED-SESSION").map(|x| x.severity), Some(Severity::Low));
+        assert!(!judge(&Facts { privileged: vec![], ..f }, 1_781_100_000).iter().any(|x| x.id.starts_with("HF-ID-PRIVILEGED-S") || x.id == "HF-ID-PRIVILEGED-PROFILE"));
     }
 }

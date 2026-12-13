@@ -74,6 +74,7 @@ struct Inputs {
     allow: Option<crate::allow::Allowlist>,
     baseline: Option<crate::baseline::Baseline>,
     ioc: Option<crate::ioc::List>,
+    privileged: Vec<String>,
 }
 
 fn inputs(o: &Opts) -> Result<Inputs, String> {
@@ -81,6 +82,7 @@ fn inputs(o: &Opts) -> Result<Inputs, String> {
         allow: o.allow.as_deref().map(crate::allow::load).transpose()?,
         baseline: o.baseline.as_deref().map(crate::baseline::load).transpose()?,
         ioc: o.ioc.as_deref().map(crate::ioc::load).transpose()?,
+        privileged: o.privileged_list.as_deref().map(crate::identity::load_privileged).transpose()?.unwrap_or_default(),
     })
 }
 
@@ -132,7 +134,8 @@ fn collect(o: &Opts, args: &[String], picked: &[&Section], given: Inputs) -> Rep
     let started = clock::unix_now();
     let budget = Budget::new(o.budget_s);
     let h = host();
-    let ctx = Ctx { opts: o, budget: &budget, elevated: h.elevated };
+    let privileged = given.privileged.clone();
+    let ctx = Ctx { opts: o, budget: &budget, elevated: h.elevated, privileged: &privileged };
     let (mut sections_out, mut findings) = (Vec::new(), Vec::new());
     for s in picked {
         if budget.expired() {

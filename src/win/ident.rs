@@ -526,6 +526,7 @@ pub fn collect(errors: &mut Vec<String>) -> Facts {
         logons: logons(errors),
         desktops: desktops(errors),
         profiles: profiles(errors),
+        privileged: Vec::new(),
         machine_sid,
     }
 }

@@ -170,6 +170,14 @@ pub fn collect() -> Facts {
     f.rdp_restricted_admin = num(lsa, "DisableRestrictedAdmin");
     f.rdp_shadow = num(r"SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services", "Shadow");
     (f.wifi, f.wifi_unread, f.wifi_hosted) = wifi();
+    f.connections = connections();
+    f.ssh_clients = ssh_clients();
+    // Policy first, then the machine's own setting.
+    f.ldap_client_signing = num(r"SOFTWARE\Policies\Microsoft\Windows NT\CurrentVersion\LDAP", "LDAPClientIntegrity").or_else(|| num(&format!(r"{services}\LDAP"), "LDAPClientIntegrity"));
+    f.kerberos_types = num(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Kerberos\Parameters", "SupportedEncryptionTypes");
+    f.ntlm_min_client = num(&format!(r"{lsa}\MSV1_0"), "NtlmMinClientSec");
+    f.ntlm_min_server = num(&format!(r"{lsa}\MSV1_0"), "NtlmMinServerSec");
+    f.ntlm_restrict_sending = num(&format!(r"{lsa}\MSV1_0"), "RestrictSendingNTLMTraffic");
     f
 }
 
@@ -273,6 +281,67 @@ pub(crate) fn pipe_list() -> Option<Vec<PipeEntry>> {
 /// connecting. A server that takes many clients does not notice one more that leaves at once. A
 /// pipe made for exactly one client (an instance limit of 1: how a program waits for the one
 /// helper process it just started) would be taken by this tool, and the helper it was waiting
+
+/// The TCP connections open now, with the process holding each. Connections of this machine
+/// to itself are left out. One moment's picture: Windows' own table, no packet is looked at.
+pub(crate) fn connections() -> Vec<crate::lateral::Connection> {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+    // TCP_TABLE_OWNER_PID_CONNECTIONS = 4: the same rows as the listener table.
+    let read = |family: u32| -> Vec<u8> {
+        let mut size = 0u32;
+        unsafe { GetExtendedTcpTable(std::ptr::null_mut(), &mut size, 0, family, 4, 0) };
+        for _ in 0..4 {
+            let mut buf = vec![0u8; size as usize + 1024];
+            size = buf.len() as u32;
+            // SAFETY: the buffer is `size` bytes long and the call writes at most that.
+            if unsafe { GetExtendedTcpTable(buf.as_mut_ptr(), &mut size, 0, family, 4, 0) } == 0 {
+                return buf;
+            }
+        }
+        Vec::new()
+    };
+    let names = process_names();
+    let mut out = Vec::new();
+    let mut push = |remote: std::net::IpAddr, remote_port: u16, local_port: u16, pid: u32| {
+        if !remote.is_loopback() && !remote.is_unspecified() {
+            out.push(crate::lateral::Connection { remote: remote.to_string(), remote_port, local_port, pid, process: names.get(&pid).cloned().unwrap_or_default() });
+        }
+    };
+    let t = read(2);
+    for i in 0..u32_at(&t, 0) as usize {
+        let r = 4 + i * 24;
+        push(Ipv4Addr::from(u32_at(&t, r + 12).to_le_bytes()).into(), port_at(&t, r + 16), port_at(&t, r + 8), u32_at(&t, r + 20));
+    }
+    let t = read(23);
+    for i in 0..u32_at(&t, 0) as usize {
+        let r = 4 + i * 56;
+        let Some(a) = t.get(r + 24..r + 40) else { break };
+        let address = Ipv6Addr::from(<[u8; 16]>::try_from(a).unwrap());
+        // An IPv4 address written the IPv6 way is shown as the IPv4 address it is.
+        push(address.to_ipv4_mapped().map_or(address.into(), Into::into), port_at(&t, r + 44), port_at(&t, r + 20), u32_at(&t, r + 52));
+    }
+    out.sort_by(|a, b| (&a.process, &a.remote, a.remote_port, a.local_port).cmp(&(&b.process, &b.remote, b.remote_port, b.local_port)));
+    out
+}
+
+/// What each user's SSH client remembers: `known_hosts` and `config` in the profile's `.ssh`
+/// folder. Another user's folder needs administrator and is skipped without it.
+pub(crate) fn ssh_clients() -> Vec<crate::lateral::SshClient> {
+    let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+    let mut out = Vec::new();
+    let Ok(users) = std::fs::read_dir(format!(r"{drive}\Users")) else { return out };
+    let read = |p: std::path::PathBuf| std::fs::metadata(&p).ok().filter(|m| m.is_file() && m.len() < 4 * 1024 * 1024).and_then(|_| std::fs::read(&p).ok()).map(|b| String::from_utf8_lossy(&b).into_owned());
+    for user in users.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())) {
+        let folder = user.path().join(".ssh");
+        let (hosts, hashed) = read(folder.join("known_hosts")).map(|t| crate::lateral::parse_known_hosts(&t)).unwrap_or_default();
+        let (configured, weak) = read(folder.join("config")).map(|t| crate::lateral::parse_ssh_config(&t)).unwrap_or_default();
+        if !hosts.is_empty() || hashed > 0 || !configured.is_empty() || !weak.is_empty() {
+            out.push(crate::lateral::SshClient { user: user.file_name().to_string_lossy().into_owned(), hosts, hashed, configured, weak });
+        }
+    }
+    out.sort_by(|a, b| a.user.to_lowercase().cmp(&b.user.to_lowercase()));
+    out
+}
 
 /// The network adapters Windows has at present, by their id ("{...}", lower case). An adapter
 /// that was removed or is disabled is not among them.
@@ -511,6 +580,8 @@ mod tests {
 
     #[test]
     fn this_machine() {
+        // Pipes come and go by the second: the directory is listed before and after the tool's own reading.
+        let before: std::collections::BTreeSet<String> = pipe_list().expect("the pipe directory").into_iter().map(|p| p.name).collect();
         let f = collect();
         // Every Windows has at least one network interface entry for NetBIOS, and the Remote Desktop switch.
         assert!(f.rdp_deny.is_some(), "{f:?}");
@@ -522,6 +593,8 @@ mod tests {
         let lsass = pipes.iter().find(|p| p.name.eq_ignore_ascii_case("lsass")).expect("the lsass pipe");
         assert!(lsass.max_instances > 1, "lsass takes many clients: {}", lsass.max_instances);
         assert!(pipes.len() > 20 && pipes.iter().all(|p| !p.name.is_empty() && !p.name.contains('\0')), "{}", pipes.len());
-        assert_eq!(f.pipe_counts.listed, pipes.len().max(f.pipe_counts.listed));
+        // Every pipe that was there both before and after is among the ones the tool counted.
+        let steady = pipes.iter().filter(|p| before.contains(&p.name)).count();
+        assert!(f.pipe_counts.listed >= steady && steady > 20, "counted {}, {} were there throughout", f.pipe_counts.listed, steady);
     }
 }
