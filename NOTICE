@@ -1,0 +1,8 @@
+HuntFacts includes data from the LOLDrivers project (Living Off The Land Drivers),
+https://www.loldrivers.io and https://github.com/magicsword-io/LOLDrivers,
+licensed under the Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0).
+
+data/loldrivers.tsv is derived from that project's drivers.json as downloaded on 2026-12-09
+(SHA-256 of the downloaded file: 80ca0a612ee323028f8eebd872959b8975f597d244eef820620b3fcd26e88a1c).
+Changes made: only the SHA-256 of each known sample, its category (vulnerable or malicious),
+a file name and one CVE number were kept, one sample per line, sorted by hash.

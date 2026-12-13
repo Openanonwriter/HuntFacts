@@ -1,0 +1,44 @@
+[package]
+name = "huntfacts"
+version = "0.1.0"
+edition = "2021"
+description = "Read-only Windows collector: the misconfigurations and leftovers an attacker would use, as text and JSON"
+publish = false
+# Licence not decided yet (private repository).
+
+[[bin]]
+name = "HuntFacts"
+path = "src/main.rs"
+
+# One dependency on purpose, and only on Windows: the Win32 declarations. JSON and text output are
+# written by hand (output only, no parser); SHA-256 and signature checks are Windows' own.
+[target.'cfg(windows)'.dependencies.windows-sys]
+version = "0.101"
+features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_NetManagement",
+    "Win32_Security",
+    "Win32_Security_Authentication_Identity",
+    "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
+    "Win32_Security_Cryptography_Catalog",
+    "Win32_Security_Cryptography_Sip",
+    "Win32_Security_WinTrust",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Services",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -1,0 +1,136 @@
+HuntFacts: a read-only check of one Windows box for the misconfigurations and leftovers an attacker
+would use (threat hunting). Windows only. Writes a JSON and a text report next to itself and prints
+a short summary. It changes nothing on the box except those two files and never writes a secret
+value.
+
+IN DEVELOPMENT, PHASE 2 OF 10. This build has FOUR sections: "system" (machine, Windows build,
+the rights of the run), "identity" (local accounts, groups and members, password policy, domain /
+Entra join, user rights, sessions, profiles), "defences" (antivirus products, Microsoft
+Defender's settings, everything Defender is told to ignore) and "hardening" (UAC, Secure Boot,
+firewall profiles and risky rules, exposed services, logging settings, update source, printer
+drivers, SmartScreen, application control, BitLocker, TPM, newest update, audit policy, Office
+macros, a list of the machine's own root certificates). Two more sections cover software:
+"software" (in --quick: the installed lists, packaged apps, remote access tools by name, install
+folders users can change) and "programs" (NOT in --quick: walks user-writable places for program
+files and checks signatures; run it as  --only programs --budget 600  with timeout_s 630).
+Both have run on one real PC and agreed with Windows' own lists. Two more are in --quick and
+NEW, NOT YET RUN ON A REAL WINDOWS BOX: "drivers" (kernel drivers: file, state, signer, maker;
+unsigned, user-writable, out of place, raw hardware access) and "browsers" (Chrome / Edge /
+Brave extensions and policy-forced extensions; not Firefox). HF-DRV-RAW-ACCESS names a kind of
+driver by file name; it does not say the copy is a vulnerable version: check the version
+against the vendor's advisories before calling it one. Both have since run on one real PC.
+NEWEST, IN --quick, run on one real PC only: "persistence" (services, Run keys,
+startup folders, scheduled tasks, WMI subscriptions, sign-in and boot hooks) and "environment"
+(variables and search paths; a secret-looking value is never written). The hooks' "normal"
+values held on one stock Windows 11; on another Windows version a High HF-PERS-HOOK may be a
+wrong "normal" value in the tool: check the HOOK line against a known-good machine. NOT checked yet: network, files,
+credentials, event logs. The BitLocker / TPM / update / audit /
+certificate parts have run on one real PC (through run_tool) and agreed with Windows' own tools;
+the check for a root certificate with its private key on the machine agreed there too (none),
+but has never met a root that has one. Unelevated, BitLocker and the TPM are not asked (ERROR
+lines say so): Windows would take five seconds to refuse each.
+A clean report covers only what is listed. "hardening" has run on one real PC only, and most of
+its findings have never fired on a real box: check a finding against the box (security_posture
+reads nine of the same settings) before acting on it. It reads configured values: memory
+integrity is the setting, not whether it is running. Unelevated it cannot read the Security log
+size (ERROR line). FWRULE lines list inbound allow rules whose program file is gone, wherever it
+was; only those in user-writable folders make a finding. Both have run on GitHub's test machines (Server 2025) and on one real PC
+(Windows 11, workgroup, Microsoft account), where they agreed with Windows' own tools. Neither
+has seen a domain member, an Entra-joined device or a third-party antivirus. Treat the output as a test result and say so in the
+assessment.
+
+defences reads Defender's configuration from the registry; it does not ask Defender. Limits:
+passive mode is not detected (raw values only), so on a server with another antivirus Defender
+can show real-time protection as on; security products are recognised by a fixed list of service
+names (AGENT lines), and by Windows Security's own list on client Windows (AV lines); the exclusion lists need administrator (ERROR lines without it) and device
+management can hide them even from administrators. An EXCLUSION line says whether the place
+exists and who below administrator level can write to it (writable_by): that is the fact to
+act on. HF-DEF-EXCLUSIONS is security_posture's "has exclusions"; HF-DEF-EXCLUSION-RISKY is the
+judgement of each one.
+
+identity asks the box only. A domain or Entra group inside a local group is listed as that group;
+who is in it is not known. An S-1-12-1-... member of Administrators is an Entra role or group
+(Info finding): the tenant decides who that is. User rights (RIGHT lines) need administrator;
+unelevated there is an ERROR line instead and no rights findings. "password not required" means
+the flag is set, not that the password is empty: it is not tested.
+
+Works elevated or not; unelevated it reports that as an Info finding. An elevated run makes its
+two report files readable by administrators and SYSTEM only and checks that it worked; where it
+did not (a network share, a drive without NTFS permissions) the report says "NOT protected" and
+carries a Low finding.
+
+ALSO IN --quick, NOT YET RUN ON A REAL PC: "credentials" (where passwords, keys and cloud
+sign-in tokens are stored, whose, and who else can read them; CREDSTORE lines; no value is ever
+written). Cloud tokens matter most when the account holds a privileged cloud role, which the
+box cannot show: check the role in the tenant.
+
+ALSO NEW, NOT YET RUN ON A REAL PC: "downloads" (in --quick; recent programs, scripts, disk
+images and shortcuts with the site each came from and its signer; --days N sets the look-back)
+and "streams" (NOT in --quick; hidden named data streams; run --only streams --budget 600 with
+timeout_s 660).
+
+ALSO IN --quick, NOT YET RUN ON A REAL PC: "events" (event logs for the last --days N: a log
+wiped, new administrators, services installed, Defender detections, failed and Remote Desktop
+sign-ins; EVENT lines) and, inside "lateral", LISTEN lines (every listening port with its
+program) and SHAREACCESS lines.
+
+START HERE to save words: run it with the single argument --paths. It prints the verdict and
+the ways up only: one WAYSUP line with counts, then one ESC line per way from an account to a
+more powerful one (who -> what they become, by what, on which object, when it takes effect),
+sorted with what ANY USER can do first. "an administrator, without the elevation prompt" is not
+a way up for a normal account. Read the full report file only for the lines you need.
+For the technician: run it with --quick and hand them the output as it is. It is written to be
+read and acted on without explanation, and the .txt file starts with the same report (the
+tab-separated facts follow the line that starts "==== DATA").
+The ESC lines and the checks behind them are NEW and unproven: confirm each on the box
+(icacls on the file or folder, sc sdshow <service>) before reporting it as a fact.
+
+Typical runs (each item is its own argument):
+  selftest                 checks this build's Windows plumbing on the box (registry, SIDs, SHA-256,
+                           signature checks, file walk); reads only, writes no file; one line per
+                           check, "ok" or "FAIL", then SELFTEST passed / FAILED. Run this first on a
+                           new kind of box and report any FAIL line exactly.
+  probe sig FILE...        how each file is signed (embedded / catalog / untrusted / unsigned),
+                           the signer's name and Windows' status code. One SIG line per file.
+  probe acl PATH...        who below administrator level can change each file or folder: an ACL
+                           line (owner, writers=N) and a WRITER line per account with its rights.
+  probe hash FILE...       SHA-256 of each file, one HASH line each.
+                           Probes read only and write no file. Useful on their own while the
+                           sections are not built: e.g. is this odd program signed, can Users
+                           write into this service's folder.
+  --paths                  the fast sections, printing only VERDICT, WAYSUP and ESC lines
+  --lines                  with any of the below: print tab-separated VERDICT, WAYSUP, ESC,
+                           FINDING and SECTION lines instead of the report for a person
+  --quick                  the fast sections; prints the report a person reads (ways up with a
+                           hand check and a fix each, then every finding with why and fix)
+  --all                    every section
+  --only identity          named sections; --list shows them
+  --quick --json           print the whole JSON document instead of the summary
+  --budget 600             time limit in seconds (default 45): it stops cleanly and reports what it
+                           did not reach. Give run_tool a timeout_s a little above it.
+Run with no arguments it prints help and reads nothing.
+
+Output, tab separated, one fact per line: VERDICT (counts by severity, sections that ran in full),
+FINDING (severity, id, title, evidence), SECTION (name, ran / out_of_time / skipped, time, counts),
+FILE (the two report files on the box; bring them home with fetch_file). The text file adds RUN
+lines (tool version and SHA-256, user, rights, times), ERROR lines (what could not be read) and
+each section's records. identity records: JOIN, POLICY, ACCOUNT, GROUP, MEMBER (group, name,
+sid, kind, origin = local / domain / Entra / built-in / well-known / service), RIGHT, LOGON,
+DESKTOP, PROFILE. defences records: AV, AGENT, DEFENDER, EXCLUSION (kind = path / extension /
+process / ip / asr / cfa-app; source = local / policy / mdm), ASR, THREAT_ACTION. hardening
+records: UAC, BOOT, FIREWALL (one per profile), FWRULES (counts), FWRULE (only rules whose
+program is missing), SERVICE, LOGGING, UPDATES, PRINTING, SCRIPTS, APPCONTROL, VBS, TPM,
+BITLOCKER (one per volume), UPDATE (newest update), AUDIT (one per subcategory), OFFICE,
+ROOTCERT. software records: SOFTWARE (counts), PROGRAM (one per installed program; kind =
+remote access / intruder tool), PACKAGE (only packaged apps outside Windows' app folders).
+programs records: SCAN (counts, ran_out_of_time), WALKED, SIGNER (trusted program files per
+signer), EXE (every program file without a trusted signature or oddly named: path, signature,
+signer, status, size, modified, sha256, note), UNREGISTERED. drivers records: DRIVERS (counts),
+DRIVER (one per driver that is not Windows' own). browsers records: BROWSERS (counts),
+EXTENSION, FORCED_EXTENSION. persistence records: PERSISTENCE (counts), HOOK (what, value,
+normal, as_shipped), AUTORUN (kind = service / run key / startup folder / scheduled task / wmi
+subscription; Windows' own unremarkable services and tasks are counted, not listed).
+environment records: ENV, PATHENTRY. BitLocker, the TPM and the audit policy need administrator. A finding shared with security_posture carries that check's id
+(security_posture_id in the JSON) and the same rating: report it once.
+Exit code: 0 nothing at Medium or above, 1 Medium or High, 2 Critical, 3 bad option, 4 the report
+files could not be written.

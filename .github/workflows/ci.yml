@@ -1,0 +1,26 @@
+name: build
+# Builds the Windows program and keeps it as an artifact. Nothing is tested here: tests are run
+# by hand (cargo test on the development machine for the portable parts; on a throw-away Windows
+# test machine .github\fixtures.ps1, cargo test and .github\windows-check.ps1 for the rest).
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      # gnu is the target release builds use everywhere, so the artifact is the same kind of file.
+      - run: rustup target add x86_64-pc-windows-gnu
+      - run: cargo build --release --target x86_64-pc-windows-gnu
+      - name: SHA-256 of the program
+        run: (Get-FileHash target\x86_64-pc-windows-gnu\release\HuntFacts.exe -Algorithm SHA256).Hash.ToLower()
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HuntFacts-x86_64-pc-windows-gnu
+          path: |
+            target/x86_64-pc-windows-gnu/release/HuntFacts.exe
+            rcalink-notes.txt
