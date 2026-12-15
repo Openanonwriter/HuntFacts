@@ -21,6 +21,12 @@ pub fn records(f: &Facts) -> Vec<Record> {
     if f.gpp.is_empty() {
         ok("Group Policy files with a password", "none on this machine");
     }
+    if f.secret_copies.is_empty() && f.secret_files_checked > 0 {
+        ok("Copies of the password hives and dumps of the sign-in process", &format!("none among the {} file(s) looked at in the drive roots, the temporary and shared folders and the users' desktop, download and document folders{}", f.secret_files_checked, if f.secret_check_cut_short { " (the look was cut short by the time budget)" } else { "" }));
+    }
+    for c in &f.secret_copies {
+        out.push(Record { kind: "SECRETCOPY", fields: vec![("kind", Json::s(c.kind)), ("path", Json::s(c.path.clone())), ("size", Json::Int(c.len as i64)), ("last_written", c.modified.map_or(Json::Null, |t| Json::s(crate::clock::iso(t)))), ("readable_by", Json::Arr(c.others.iter().map(|w| Json::s(w.clone())).collect()))] });
+    }
     for (file, who) in &f.gpp {
         out.push(Record { kind: "GPPPASSWORD", fields: vec![("file", Json::s(file.clone())), ("readable_by", Json::Arr(who.iter().map(|w| Json::s(w.clone())).collect()))] });
     }
@@ -45,7 +51,7 @@ pub fn run(ctx: &Ctx, out: &mut Out) {
     let _ = ctx;
     #[cfg(windows)]
     {
-        let facts = crate::win::creds::collect(&mut out.errors);
+        let facts = crate::win::creds::collect(ctx.budget, &mut out.errors);
         out.records = records(&facts);
         let admins = crate::win::ident::escalation_context();
         out.records.extend(crate::creds::escalations(&facts).iter().map(|s| crate::escalate::record(s, &admins)));
@@ -69,6 +75,9 @@ mod tests {
             gpp: vec![],
             sync_server: false,
             admin_modules: vec![],
+            secret_copies: vec![],
+            secret_files_checked: 0,
+            secret_check_cut_short: false,
             stores: vec![Store { kind: "SSH private key", cloud: false, owner: "PC\\ann (S-1-5-21-1-2-3-1001)".into(), path: r"C:\Users\ann\.ssh\id_ed25519".into(), detail: "private key WITHOUT a passphrase".into(), grade: Grade::Plain, others: vec![] }],
         };
         let t: Vec<String> = records(&f).iter().map(|r| format!("{} {}", r.kind, r.fields.iter().map(|(k, v)| format!("{k}={}", v.text())).collect::<Vec<_>>().join(" "))).collect();

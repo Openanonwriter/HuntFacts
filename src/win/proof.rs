@@ -243,11 +243,145 @@ mod tests {
                 windows.insert(format!("{}|{n} file(s)", folder.to_lowercase()));
             }
         }
-        let f = crate::win::creds::collect(&mut Vec::new());
+        let f = crate::win::creds::collect(&crate::clock::Budget::new(120), &mut Vec::new());
         let ours: BTreeSet<String> = f.stores.iter().filter(|s| s.kind.starts_with("Windows Credential Manager") && s.path.to_lowercase().starts_with(&std::env::var("USERPROFILE").unwrap().to_lowercase())).map(|s| format!("{}|{}", s.path.to_lowercase(), s.detail)).collect();
         assert_eq!(ours, windows);
         // Whatever was found, no stored value is in what is reported about it.
         assert!(f.stores.iter().all(|s| !s.owner.is_empty() && !s.path.is_empty() && s.detail.len() < 300), "{:?}", f.stores);
+    }
+
+    #[test]
+    fn real_hive_and_dump_files_are_read_and_a_renamed_copy_is_found() {
+        use std::io::{Read, Seek, SeekFrom};
+        use std::os::windows::io::AsRawHandle;
+        let reader = |path: &std::path::Path| {
+            let mut file = std::fs::File::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            move |at: u64, len: usize| -> Option<Vec<u8>> {
+                let mut buf = vec![0u8; len];
+                file.seek(SeekFrom::Start(at)).ok()?;
+                file.read_exact(&mut buf).ok()?;
+                Some(buf)
+            }
+        };
+        // A hive Windows itself wrote and every user may read: the template for new profiles.
+        let template = std::path::PathBuf::from(std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into()) + r"\Users\Default\NTUSER.DAT");
+        let keys = crate::creds::hive_top_keys(&mut reader(&template)).expect("the default profile's hive is a hive");
+        for known in ["Software", "Environment", "Control Panel"] {
+            assert!(keys.iter().any(|k| k.eq_ignore_ascii_case(known)), "{known} is not among {keys:?}");
+        }
+        assert_eq!(crate::creds::hive_kind_by_keys(&keys), None, "{keys:?}");
+
+        let dir = std::env::temp_dir().join(format!("huntfacts-secrets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // A memory dump Windows writes of this very test program, saved under the name a dump of
+        // the sign-in process would have: the name must not decide.
+        #[link(name = "dbghelp")]
+        extern "system" {
+            fn MiniDumpWriteDump(process: *mut std::ffi::c_void, pid: u32, file: *mut std::ffi::c_void, kind: u32, exception: *const std::ffi::c_void, user: *const std::ffi::c_void, callback: *const std::ffi::c_void) -> i32;
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentProcess() -> *mut std::ffi::c_void;
+        }
+        let dump = dir.join("lsass.dmp");
+        {
+            let out = std::fs::File::create(&dump).unwrap();
+            // SAFETY: this process's own handle and id, an open file, no optional parts.
+            let ok = unsafe { MiniDumpWriteDump(GetCurrentProcess(), std::process::id(), out.as_raw_handle() as *mut _, 0, std::ptr::null(), std::ptr::null(), std::ptr::null()) };
+            assert!(ok != 0, "Windows could not write a dump of this test program: {}", std::io::Error::last_os_error());
+        }
+        let program = crate::creds::dump_of(&mut reader(&dump)).expect("the dump names its program");
+        let me = std::env::current_exe().unwrap();
+        assert!(program.to_lowercase().ends_with(&me.file_name().unwrap().to_string_lossy().to_lowercase()), "the dump says {program}, this program is {}", me.display());
+        assert!(!crate::creds::is_lsass(&program));
+        // A planted copy with the SAM hive's own key in it, under a name that says nothing; and the real hive beside it.
+        std::fs::write(dir.join("data.bin"), crate::creds::hive_file(&["SAM"], b"lh")).unwrap();
+        std::fs::copy(&template, dir.join("sam.save")).unwrap();
+        std::fs::write(dir.join("notes.txt"), vec![b'x'; 8192]).unwrap();
+        let mut f = crate::creds::Facts::default();
+        crate::win::creds::secret_copies(&[(dir.clone(), 0)], &mut f, &crate::clock::Budget::new(60));
+        let found: Vec<(&str, String)> = f.secret_copies.iter().map(|c| (c.kind, std::path::Path::new(&c.path).file_name().unwrap().to_string_lossy().into_owned())).collect();
+        std::fs::remove_dir_all(&dir).unwrap();
+        // Found: the renamed copy. Not found: a user's hive that is merely called sam.save, and
+        // a dump of another program that is merely called lsass.dmp.
+        assert_eq!(found, [("SAM", "data.bin".to_string())]);
+        assert_eq!(f.secret_files_checked, 4);
+    }
+
+    #[test]
+    fn remote_desktop_files_agree_with_windows() {
+        // The signed-in user's saved connection files, found a second way: PowerShell lists the
+        // .rdp files that name a machine, and whether each has a password line.
+        let home = std::env::var("USERPROFILE").unwrap();
+        let windows = set(ps_lines("[Console]::OutputEncoding = [Text.Encoding]::UTF8; foreach ($d in 'Desktop', 'Documents', 'Downloads') { $r = Join-Path $env:USERPROFILE $d; if (Test-Path -LiteralPath $r) { Get-ChildItem -LiteralPath $r -Filter *.rdp -File -Recurse -Depth 2 -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 0 -and $_.Length -lt 262144 -and -not ($_.Attributes -band 0x441000) } | ForEach-Object { $t = Get-Content -LiteralPath $_.FullName; if ($t -match '^\\s*full address:s:\\S') { '{0}|{1}' -f $_.FullName, [bool]($t -match '^\\s*password 51:b:\\S{8,}') } } } }"));
+        let f = crate::win::creds::collect(&crate::clock::Budget::new(120), &mut Vec::new());
+        let ours: BTreeSet<String> = f
+            .stores
+            .iter()
+            .filter(|s| s.kind == "Remote Desktop connection file" && s.path.to_lowercase().starts_with(&home.to_lowercase()) && !s.path.to_lowercase().contains(r"\onedrive\"))
+            .map(|s| format!("{}|{}", s.path, if s.detail.contains("with a saved password") { "True" } else { "False" }))
+            .collect();
+        assert_eq!(ours, windows);
+        // Whatever the files, the reader itself is proved on the form the Remote Desktop client writes.
+        assert_eq!(crate::creds::look("rdp", "full address:s:host.example\r\nusername:s:ann\r\n").map(|x| x.0), Some("to host.example as ann".to_string()));
+    }
+
+    #[test]
+    fn office_addins_agree_with_windows() {
+        // Every add-in key of the machine and of the signed-in user, with its load setting, read
+        // by PowerShell from the same five places, against what this tool lists.
+        let script = "$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; $c = 'SOFTWARE\\Microsoft\\Office\\ClickToRun\\REGISTRY\\MACHINE\\Software'; \
+            $homes = @( @('HKLM:\\SOFTWARE\\Microsoft\\Office', 'HKLM\\SOFTWARE\\Microsoft\\Office'), @('HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Office', 'HKLM\\SOFTWARE\\Microsoft\\Office (32-bit)'), @(\"HKLM:\\$c\\Microsoft\\Office\", \"HKLM\\$c\\Microsoft\\Office\"), @(\"HKLM:\\$c\\Wow6432Node\\Microsoft\\Office\", \"HKLM\\$c\\Wow6432Node\\Microsoft\\Office\"), @('HKCU:\\Software\\Microsoft\\Office', \"HKU\\$me\\Software\\Microsoft\\Office\") ); \
+            foreach ($h in $homes) { Get-ChildItem -LiteralPath $h[0] -ErrorAction SilentlyContinue | ForEach-Object { $app = $_.PSChildName; $a = Join-Path $_.PSPath 'Addins'; if (Test-Path -LiteralPath $a) { Get-ChildItem -LiteralPath $a | ForEach-Object { $l = $_.GetValue('LoadBehavior'); '{0}\\{1}\\Addins\\{2}|{3}' -f $h[1], $app, $_.PSChildName, $(if ($null -eq $l) { '-' } else { [uint32]$l }) } } } }; \"SID|$me\"";
+        let lines = ps_lines(&format!("[Console]::OutputEncoding = [Text.Encoding]::UTF8; {script}"));
+        let me = lines.iter().find_map(|l| l.strip_prefix("SID|")).expect("the SID").to_string();
+        let words = |n: &str| crate::persist::addin_load_words(n.parse().ok());
+        let windows: BTreeSet<(String, &str)> = lines.iter().filter(|l| !l.starts_with("SID|")).filter_map(|l| l.rsplit_once('|')).map(|(key, load)| (key.to_lowercase(), words(load))).collect();
+        let mut errors = Vec::new();
+        let f = crate::win::persist::collect(&crate::clock::Budget::new(120), &mut errors);
+        let mine = format!(r"hku\{}\", me.to_lowercase());
+        let listed: Vec<&crate::persist::Autorun> = f.autoruns.iter().filter(|a| a.kind == "office add-in" && (a.location.starts_with("HKLM") || a.location.to_lowercase().starts_with(&mine))).collect();
+        // The places and names agree exactly.
+        assert_eq!(listed.iter().map(|a| a.location.to_lowercase()).collect::<BTreeSet<_>>(), windows.iter().map(|w| w.0.clone()).collect::<BTreeSet<_>>());
+        // So does each load setting, except where this tool says more: an entry whose class is not registered.
+        for a in &listed {
+            let theirs = windows.iter().find(|w| w.0 == a.location.to_lowercase()).map(|w| w.1).unwrap();
+            assert!(a.state == theirs || a.state.starts_with("a leftover"), "{}: this tool says '{}', the registry value means '{theirs}'", a.location, a.state);
+            assert_eq!(a.enabled, a.state == "loads when the Office program starts", "{}", a.location);
+        }
+    }
+
+    #[test]
+    #[ignore = "needs administrator: scripts\\prove.ps1 runs it elevated"]
+    fn task_triggers_and_stored_passwords_agree_with_windows_as_admin() {
+        admin();
+        // Task Scheduler's own interface, walked folder by folder: which tasks sign in with a
+        // stored password (logon type 1) and which start with the machine (trigger type 8) or at
+        // sign-in (type 9). This tool reads the task files.
+        let script = "$s = New-Object -ComObject Schedule.Service; $s.Connect(); function Walk($f) { foreach ($t in $f.GetTasks(1)) { $d = $t.Definition; $k = @($d.Triggers | ForEach-Object { $_.Type }); '{0}|{1}|{2}|{3}' -f $t.Path, ($d.Principal.LogonType -eq 1), ($k -contains 8), ($k -contains 9) }; foreach ($c in $f.GetFolders(0)) { Walk $c } }; Walk $s.GetFolder('\\')";
+        let windows = set(ps_lines(&format!("[Console]::OutputEncoding = [Text.Encoding]::UTF8; {script}")));
+        let mut errors = Vec::new();
+        let f = crate::win::persist::collect(&crate::clock::Budget::new(300), &mut errors);
+        let ours: BTreeSet<String> = f.autoruns.iter().filter(|a| a.kind == "scheduled task").map(|a| format!("{}|{}|{}|{}", a.name, if a.stored_password { "True" } else { "False" }, if a.starts.contains("at startup") { "True" } else { "False" }, if a.starts.contains("at sign-in") { "True" } else { "False" })).collect();
+        // Windows lists tasks that start a program and tasks that call a component; this tool
+        // lists the first kind. Every one it lists must be there, with the same three answers.
+        let missing: Vec<&String> = ours.difference(&windows).collect();
+        assert!(missing.is_empty(), "this tool has these, Task Scheduler does not (or answers differently): {missing:?}");
+        assert!(ours.len() > 20, "{}", ours.len());
+    }
+
+    #[test]
+    fn editor_extensions_agree_with_windows() {
+        // The signed-in user's VS Code extension list, read a second way: PowerShell's own JSON reader.
+        let home = std::env::var("USERPROFILE").unwrap();
+        let user = std::path::Path::new(&home).file_name().unwrap().to_string_lossy().to_string();
+        let ours: BTreeSet<String> = crate::win::software::editor_extensions().into_iter().filter(|e| e.user.eq_ignore_ascii_case(&user) && e.editor == "VS Code").map(|e| format!("{}|{}|{}", e.id, e.version, e.source)).collect();
+        let windows = set(ps_lines("[Console]::OutputEncoding = [Text.Encoding]::UTF8; $f = Join-Path $env:USERPROFILE '.vscode\\extensions\\extensions.json'; if (Test-Path -LiteralPath $f) { (Get-Content -LiteralPath $f -Raw -Encoding UTF8 | ConvertFrom-Json) | Where-Object { $_.identifier.id -and -not $_.metadata.isBuiltin } | ForEach-Object { '{0}|{1}|{2}' -f $_.identifier.id, $_.version, $_.metadata.source } }"));
+        assert_eq!(ours, windows);
+        // Whether or not this user has the editor, the reader is proved on the editor's own format.
+        let one = crate::software::parse_editor_extensions(r#"[{"identifier":{"id":"a.b"},"version":"1.2.3","metadata":{"source":"gallery"}}]"#, "x", "VS Code");
+        assert_eq!((one.len(), one[0].id.as_str(), one[0].version.as_str()), (1, "a.b", "1.2.3"));
     }
 
     #[test]

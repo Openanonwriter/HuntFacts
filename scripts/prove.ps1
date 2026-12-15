@@ -125,6 +125,17 @@ if ($Stage -in 'all', 'report') {
     $user = Read-Pass 'user'
     $admin = Read-Pass 'admin'
     $adminRan = Test-Path -LiteralPath (Join-Path $Out 'admin-done.txt')
+    # A pass counts only for the test program as it is now. If the tests were rebuilt after a
+    # pass ran, what that pass showed is about an older build and proves nothing about this one.
+    $programPath = (Get-Content -LiteralPath (Join-Path $Out 'program.txt') -TotalCount 1).Trim()
+    $built = (Get-Item -LiteralPath $programPath).LastWriteTimeUtc
+    $stale = @()
+    foreach ($pass in 'user', 'admin') {
+        $log = Join-Path $Out "tests-$pass.txt"
+        if ((Test-Path -LiteralPath $log) -and (Get-Item -LiteralPath $log).LastWriteTimeUtc -lt $built) { $stale += $pass }
+    }
+    if ($stale -contains 'user') { $user = @{} }
+    if ($stale -contains 'admin') { $admin = @{}; $adminRan = $false }
     $failed = @(); $unproved = @(); $fixtures = @(); $left = @()
     $counts = @{ both = 0; user = 0; admin = 0 }
     foreach ($t in $all) {
@@ -144,7 +155,8 @@ if ($Stage -in 'all', 'report') {
     $lines += "  passed as a normal user AND as administrator: $($counts.both)"
     $lines += "  passed as a normal user only (they prove what happens without administrator): $($counts.user)"
     $lines += "  passed as administrator only (they need it): $($counts.admin)"
-    if (-not $adminRan) { $lines += '  THE ADMINISTRATOR PASS DID NOT RUN (the UAC prompt was declined, or it was stopped).' }
+    foreach ($pass in $stale) { $lines += "  THE PASS AS $(if ($pass -eq 'admin') { 'ADMINISTRATOR' } else { 'A NORMAL USER' }) IS FROM AN OLDER BUILD OF THE TESTS: it is not counted. Run that pass again." }
+    if (-not $adminRan -and $stale -notcontains 'admin') { $lines += '  THE ADMINISTRATOR PASS DID NOT RUN (the UAC prompt was declined, or it was stopped).' }
     if ($left.Count) { $lines += "LEFT OUT on request (-SkipDrivers), not proved in this run: $($left.Count)"; $lines += $left | ForEach-Object { "  $_" } }
     if ($fixtures.Count) { $lines += "NOT PROVED HERE, they need a throw-away machine with planted misconfigurations (.github\fixtures.ps1): $($fixtures.Count)"; $lines += $fixtures | ForEach-Object { "  $_" } }
     if ($unproved.Count) { $lines += "PASSED IN NEITHER PASS: $($unproved.Count)"; $lines += $unproved | ForEach-Object { "  $_" } }

@@ -156,7 +156,82 @@ fn admin_modules(roots: &[(String, String)], f: &mut Facts) {
     }
 }
 
-pub fn collect(errors: &mut Vec<String>) -> Facts {
+/// Remote Desktop connection files (.rdp) in the folders people keep them in: where each goes,
+/// as whom, and whether a password is saved in it. A cloud-only file is not opened.
+fn rdp_files(profile: &Path, owner: &str, owner_sid: &str, f: &mut Facts, budget: &crate::clock::Budget) {
+    let mut found = 0;
+    for folder in ["Desktop", "Documents", "Downloads", r"OneDrive\Desktop", r"OneDrive\Documents"] {
+        let root = profile.join(folder);
+        if !root.is_dir() {
+            continue;
+        }
+        crate::walk::walk(&root, 2, budget, |e| {
+            if e.is_dir || e.link {
+                return !e.link;
+            }
+            if found < 50 && !e.cloud_only && e.len > 0 && e.len < 256 * 1024 && e.path.extension().is_some_and(|x| x.eq_ignore_ascii_case("rdp")) {
+                if let Some((detail, grade)) = read_text(&e.path).and_then(|t| look("rdp", &t)) {
+                    found += 1;
+                    f.stores.push(Store { kind: "Remote Desktop connection file", cloud: false, owner: owner.to_string(), path: e.path.display().to_string(), detail, grade, others: others(&e.path, owner_sid) });
+                }
+            }
+            true
+        });
+    }
+}
+
+/// Looks in the folders such files are left in for copies of the password hives, dumps of the
+/// sign-in process and copies of a directory database. Each file's first bytes are read, and
+/// for a memory dump its list of modules; nothing else of any file is.
+pub(crate) fn secret_copies(roots: &[(PathBuf, usize)], f: &mut Facts, budget: &crate::clock::Budget) {
+    use std::io::{Read, Seek, SeekFrom};
+    for (root, depth) in roots {
+        if !root.is_dir() {
+            continue;
+        }
+        let w = crate::walk::walk(root, *depth, budget, |e| {
+            if e.is_dir || e.link {
+                return !e.link;
+            }
+            // The smallest hive is a few kilobytes; nothing of interest is smaller.
+            if e.cloud_only || e.len < 4096 || f.secret_files_checked >= 20_000 {
+                return true;
+            }
+            let Ok(mut file) = std::fs::File::open(&e.path) else { return true };
+            f.secret_files_checked += 1;
+            let mut head = [0u8; 112];
+            let got = file.read(&mut head).unwrap_or(0);
+            let head = &head[..got];
+            let name = e.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let mut read = |at: u64, len: usize| -> Option<Vec<u8>> {
+                let mut buf = vec![0u8; len];
+                file.seek(SeekFrom::Start(at)).ok()?;
+                file.read_exact(&mut buf).ok()?;
+                Some(buf)
+            };
+            let kind = if head.starts_with(b"regf") {
+                // A hive is told by its own top-level keys, whatever the file is called; one too
+                // damaged to read them from, by the path it carries or by its name.
+                crate::creds::hive_top_keys(&mut read).and_then(|keys| crate::creds::hive_kind_by_keys(&keys)).or_else(|| crate::creds::hive_copy_kind(&name, head))
+            } else if crate::creds::ntds_copy(&name, head) {
+                Some("NTDS")
+            } else if head.starts_with(b"MDMP") {
+                crate::creds::dump_of(&mut read).filter(|p| crate::creds::is_lsass(p)).map(|_| "LSASS dump")
+            } else {
+                None
+            };
+            if let Some(kind) = kind {
+                let readers = acl::read(&e.path).map(|sec| perm::readers(&sec).into_iter().map(|w| acl::display(&w.sid)).collect()).unwrap_or_default();
+                f.secret_copies.push(crate::creds::SecretCopy { path: e.path.display().to_string(), kind, len: e.len, modified: e.modified, others: readers });
+            }
+            true
+        });
+        f.secret_check_cut_short |= w.out_of_time;
+    }
+    f.secret_copies.sort_by(|a, b| (a.kind, &a.path).cmp(&(b.kind, &b.path)));
+}
+
+pub fn collect(budget: &crate::clock::Budget, errors: &mut Vec<String>) -> Facts {
     let mut f = Facts {
         wdigest: machine_dword(r"SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest", "UseLogonCredential"),
         run_as_ppl: machine_dword(r"SYSTEM\CurrentControlSet\Control\Lsa", "RunAsPPL"),
@@ -171,6 +246,10 @@ pub fn collect(errors: &mut Vec<String>) -> Facts {
     let loaded: Vec<String> = Key::open(Root::Users, "", View::Native64).ok().flatten().and_then(|k| k.subkeys().ok()).unwrap_or_default();
     let base = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList";
     let mut unreadable = 0u32;
+    // Where a copied hive or a dump of the sign-in process is usually left: (folder, how deep).
+    let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+    let mut secret_places: Vec<(PathBuf, usize)> = super::fixed_drives().into_iter().map(|d| (d.0, 0)).collect();
+    secret_places.extend([(PathBuf::from(format!(r"{sysroot}\Temp")), 1), (PathBuf::from(format!(r"{drive}\Users\Public")), 2), (PathBuf::from(format!(r"{drive}\PerfLogs")), 1), (PathBuf::from(std::env::var("ProgramData").unwrap_or_else(|_| format!(r"{drive}\ProgramData"))), 1)]);
     let mut closed = 0u32;
     if let Ok(Some(list)) = Key::open(Root::Machine, base, View::Native64) {
         for sid in list.subkeys().unwrap_or_default().into_iter().filter(|s| s.starts_with("S-1-5-21-") || s.starts_with("S-1-12-1-")) {
@@ -182,6 +261,10 @@ pub fn collect(errors: &mut Vec<String>) -> Facts {
                     closed += 1;
                 } else {
                     files(Path::new(&path), &owner, &sid, &mut f, &mut unreadable);
+                    rdp_files(Path::new(&path), &owner, &sid, &mut f, budget);
+                    for (folder, depth) in [("Desktop", 1), ("Downloads", 1), ("Documents", 1), (r"AppData\Local\Temp", 1)] {
+                        secret_places.push((Path::new(&path).join(folder), depth));
+                    }
                     for docs in ["Documents", r"OneDrive\Documents"] {
                         module_roots.push((format!(r"{path}\{docs}\WindowsPowerShell\Modules"), owner.clone()));
                         module_roots.push((format!(r"{path}\{docs}\PowerShell\Modules"), owner.clone()));
@@ -194,6 +277,7 @@ pub fn collect(errors: &mut Vec<String>) -> Facts {
         }
     }
     admin_modules(&module_roots, &mut f);
+    secret_copies(&secret_places, &mut f, budget);
     if closed > 0 {
         errors.push(format!("{closed} user profile(s) could not be looked into (other users' profiles need administrator)"));
     }
@@ -210,7 +294,7 @@ mod tests {
     #[test]
     fn this_machine() {
         let mut errors = Vec::new();
-        let f = collect(&mut errors);
+        let f = collect(&crate::clock::Budget::new(120), &mut errors);
         // No stored value ends up in a store's text.
         for s in &f.stores {
             assert!(!s.owner.is_empty() && !s.path.is_empty() && s.detail.len() < 300, "{s:?}");

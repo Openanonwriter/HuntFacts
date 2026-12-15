@@ -61,6 +61,12 @@ pub struct Facts {
     /// administrator level can read each.
     pub gpp: Vec<(String, Vec<String>)>,
     pub stores: Vec<Store>,
+    /// Copies of the password hives, dumps of the sign-in process and copies of the directory
+    /// database found in the folders such things are left in.
+    pub secret_copies: Vec<SecretCopy>,
+    /// How many files were looked at for that, and whether the look ran out of time.
+    pub secret_files_checked: u64,
+    pub secret_check_cut_short: bool,
     /// Microsoft Entra Connect (directory synchronisation) is installed here.
     pub sync_server: bool,
     /// PowerShell modules for administering a tenant or a domain that are installed, with where:
@@ -124,6 +130,150 @@ pub fn history_hits(text: &str) -> u32 {
     }).count() as u32
 }
 
+/// A file that holds sign-in secrets of the whole machine, lying where such a file has no
+/// business: a copy of a password hive, a memory dump of the sign-in process, a copy of the
+/// directory database.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SecretCopy {
+    pub path: String,
+    /// "SAM", "SECURITY", "SYSTEM", "LSASS dump" or "NTDS".
+    pub kind: &'static str,
+    pub len: u64,
+    /// Seconds since 1970, when the file system gave it.
+    pub modified: Option<u64>,
+    /// Who below administrator level can read it.
+    pub others: Vec<String>,
+}
+
+/// Whether a file is a copy of one of the hives that hold the machine's sign-in secrets, from
+/// its first bytes and its name. A registry hive starts with "regf" and carries the end of its
+/// own original path at byte 48; where that is empty the file's name decides.
+pub fn hive_copy_kind(name: &str, head: &[u8]) -> Option<&'static str> {
+    if head.get(..4) != Some(b"regf") {
+        return None;
+    }
+    let inner: String = head.get(48..112).map(|b| String::from_utf16_lossy(&b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|u| *u != 0).collect::<Vec<_>>())).unwrap_or_default();
+    let stem = |s: &str| s.rsplit(['\\', '/']).next().unwrap_or("").split('.').next().unwrap_or("").to_uppercase();
+    // The hive's own record of what it is decides; only a hive that carries none is judged by its file's name.
+    match (if inner.trim().is_empty() { stem(name) } else { stem(&inner) }).as_str() {
+        "SAM" => Some("SAM"),
+        "SECURITY" => Some("SECURITY"),
+        "SYSTEM" => Some("SYSTEM"),
+        _ => None,
+    }
+}
+
+/// The names of a registry hive file's top-level keys, read from the file itself. `read` gives
+/// `len` bytes at an offset. None when the file is not a hive or is damaged. At most 64 names.
+pub fn hive_top_keys(read: &mut dyn FnMut(u64, usize) -> Option<Vec<u8>>) -> Option<Vec<String>> {
+    let u16_at = |b: &[u8], at: usize| b.get(at..at + 2).map(|x| u16::from_le_bytes([x[0], x[1]]) as usize);
+    let u32_at = |b: &[u8], at: usize| b.get(at..at + 4).map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]));
+    let header = read(0, 0x28)?;
+    if header.get(..4) != Some(b"regf") {
+        return None;
+    }
+    // Every offset in a hive counts from byte 4096, and each cell starts with its own size.
+    fn cell(offset: u32) -> u64 {
+        0x1000u64 + u64::from(offset) + 4
+    }
+    // A key record ("nk"): how many subkeys, where their list is, and its own name.
+    fn key(read: &mut dyn FnMut(u64, usize) -> Option<Vec<u8>>, offset: u32) -> Option<(u32, u32, String)> {
+        let u16_at = |b: &[u8], at: usize| b.get(at..at + 2).map(|x| u16::from_le_bytes([x[0], x[1]]) as usize);
+        let u32_at = |b: &[u8], at: usize| b.get(at..at + 4).map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]));
+        let nk = read(cell(offset), 0x4C)?;
+        if nk.get(..2) != Some(b"nk") {
+            return None;
+        }
+        let (flags, len) = (u16_at(&nk, 2)?, u16_at(&nk, 0x48)?.min(512));
+        let raw = read(cell(offset) + 0x4C, len)?;
+        // Flag 0x20: the name is stored one byte per character.
+        let name = if flags & 0x20 != 0 { raw.iter().map(|c| *c as char).collect() } else { String::from_utf16_lossy(&raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()) };
+        Some((u32_at(&nk, 0x14)?, u32_at(&nk, 0x1C)?, name))
+    }
+    let (count, list, _) = key(read, u32_at(&header, 0x24)?)?;
+    if count == 0 {
+        return Some(Vec::new());
+    }
+    // The list of subkeys: "lf" and "lh" hold (offset, hint) pairs, "li" offsets, "ri" further lists.
+    let mut offsets: Vec<u32> = Vec::new();
+    let mut lists = vec![list];
+    while let Some(at) = lists.pop() {
+        let head = read(cell(at), 4)?;
+        let n = u16_at(&head, 2)?.min(1024);
+        let (step, nested) = match head.get(..2)? {
+            b"lf" | b"lh" => (8, false),
+            b"li" => (4, false),
+            b"ri" => (4, true),
+            _ => return None,
+        };
+        let body = read(cell(at) + 4, n * step)?;
+        for i in 0..n {
+            let o = u32_at(&body, i * step)?;
+            if nested {
+                lists.push(o);
+            } else if offsets.len() < 64 {
+                offsets.push(o);
+            }
+        }
+        if lists.len() > 64 {
+            return None;
+        }
+    }
+    let mut names: Vec<String> = offsets.into_iter().filter_map(|o| key(read, o).map(|k| k.2)).collect();
+    names.sort_by_key(|n| n.to_lowercase());
+    Some(names)
+}
+
+/// Which of the hives that hold sign-in secrets a hive is, by its top-level keys: what no
+/// renaming of the file changes.
+pub fn hive_kind_by_keys(keys: &[String]) -> Option<&'static str> {
+    let has = |name: &str| keys.iter().any(|k| k.eq_ignore_ascii_case(name));
+    if keys.len() == 1 && has("SAM") {
+        Some("SAM")
+    } else if has("Policy") && (has("RXACT") || has("Cache")) {
+        Some("SECURITY")
+    } else if has("Select") && keys.iter().any(|k| k.to_lowercase().starts_with("controlset")) {
+        Some("SYSTEM")
+    } else {
+        None
+    }
+}
+
+/// Whether a file is a copy of a domain controller's directory database, by name and first bytes.
+pub fn ntds_copy(name: &str, head: &[u8]) -> bool {
+    name.eq_ignore_ascii_case("ntds.dit") && head.get(4..8) == Some(&[0xEF, 0xCD, 0xAB, 0x89])
+}
+
+/// For a memory dump (a file that starts with "MDMP"): the program the dump is of, read from
+/// the dump's own list of loaded modules, whose first entry is the program itself. `read`
+/// gives `len` bytes at an offset of the file. None when the file is not such a dump or the
+/// list cannot be read. A dump's name says nothing: one of the sign-in process is usually renamed.
+pub fn dump_of(read: &mut dyn FnMut(u64, usize) -> Option<Vec<u8>>) -> Option<String> {
+    let u32_at = |b: &[u8], at: usize| b.get(at..at + 4).map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]));
+    let header = read(0, 32)?;
+    if header.get(..4) != Some(b"MDMP") {
+        return None;
+    }
+    let (streams, directory) = (u32_at(&header, 8)?.min(256) as usize, u64::from(u32_at(&header, 12)?));
+    let entries = read(directory, streams * 12)?;
+    // Stream type 4 is the module list: a count, then one 108-byte record per module.
+    let list = (0..streams).find(|i| u32_at(&entries, i * 12) == Some(4)).and_then(|i| u32_at(&entries, i * 12 + 8))?;
+    let first = read(u64::from(list), 4 + 108)?;
+    if u32_at(&first, 0)? == 0 {
+        return None;
+    }
+    // The module's name: a length in bytes, then UTF-16.
+    let name_at = u64::from(u32_at(&first, 4 + 20)?);
+    let len = (u32_at(&read(name_at, 4)?, 0)? as usize).min(1040);
+    let raw = read(name_at + 4, len)?;
+    Some(String::from_utf16_lossy(&raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()))
+}
+
+/// True when a dump is of the Windows sign-in process.
+pub fn is_lsass(program: &str) -> bool {
+    program.rsplit(['\\', '/']).next().is_some_and(|n| n.eq_ignore_ascii_case("lsass.exe"))
+}
+
 /// What a file of a known name holds, by a look at its text: (what was seen, how usable).
 /// None: nothing of interest in it.
 pub fn look(kind: &str, text: &str) -> Option<(String, Grade)> {
@@ -135,6 +285,14 @@ pub fn look(kind: &str, text: &str) -> Option<(String, Grade)> {
         "kube" => has(&["token:", "client-key-data:", "password:"]).then(|| ("cluster credential(s)".into(), Grade::Plain)),
         "filezilla" => has(&["<pass"]).then(|| ("saved server password(s)".into(), Grade::Plain)),
         "azure-json" => has(&["\"secret\"", "refresh_token", "refreshtoken", "accesstoken", "access_token"]).then(|| ("sign-in tokens in plain text".into(), Grade::Plain)),
+        "rdp" => {
+            // A saved connection: where to, as whom, and whether a password is saved in it.
+            let get = |key: &str| text.lines().find_map(|l| l.trim().strip_prefix(key)).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+            let host = get("full address:s:")?;
+            let saved = text.lines().any(|l| l.trim().len() > 20 && l.trim_start().to_lowercase().starts_with("password 51:b:"));
+            let detail = format!("to {host}{}{}{}", get("username:s:").map(|u| format!(" as {u}")).unwrap_or_default(), get("gatewayhostname:s:").map(|g| format!(" through gateway {g}")).unwrap_or_default(), if saved { ", with a saved password" } else { "" });
+            Some((detail, if saved { Grade::Protected } else { Grade::Pointer }))
+        }
         "history" => match history_hits(text) {
             0 => None,
             n => Some((format!("{n} line(s) that look like they carry a password or key"), Grade::Plain)),
@@ -268,6 +426,45 @@ pub fn judge(f: &Facts) -> Vec<Finding> {
             "T1552.001",
         ));
     }
+    // Copies of what holds every account's sign-in secrets, lying in ordinary folders.
+    let copy = |c: &SecretCopy| format!("{} ({} bytes{}{})", c.path, c.len, c.modified.map(|t| format!("; last written {}", crate::clock::iso(t))).unwrap_or_default(), if c.others.is_empty() { String::new() } else { format!("; readable by {}", c.others.join(", ")) });
+    let hives: Vec<&SecretCopy> = f.secret_copies.iter().filter(|c| matches!(c.kind, "SAM" | "SECURITY" | "SYSTEM")).collect();
+    if !hives.is_empty() {
+        let only_system = hives.iter().all(|c| c.kind == "SYSTEM");
+        out.push(finding(
+            "HF-CRED-HIVE-COPY",
+            if only_system { Severity::Low } else { Severity::High },
+            if only_system { "A copy of the SYSTEM registry hive lies outside Windows' own folder" } else { "A copy of the machine's password database lies in an ordinary folder" },
+            hives.iter().map(|c| format!("{} hive: {}", c.kind, copy(c))).collect::<Vec<_>>().join(" | "),
+            "The SAM hive holds the password hashes of every local account and the SECURITY hive holds cached domain sign-ins and service passwords; the SYSTEM hive holds the key that unlocks both. Windows keeps the live files locked. A copy has no such protection: whoever can read it takes it away and works on it elsewhere. Saving these hives is the standard first step of credential theft; a backup tool's copy looks the same and is as dangerous.",
+            "Find out who made the copy and when (the timeline, and the folder's other contents). Delete it securely. If it is not explained, treat every local account's password, and every account that signed in on this machine, as known to somebody else.",
+            "T1003.002",
+        ));
+    }
+    let dumps: Vec<String> = f.secret_copies.iter().filter(|c| c.kind == "LSASS dump").map(copy).collect();
+    if !dumps.is_empty() {
+        out.push(finding(
+            "HF-CRED-LSASS-DUMP",
+            Severity::High,
+            "A memory dump of the Windows sign-in process lies on the disk",
+            dumps.join(" | "),
+            "The sign-in process (LSASS) holds what is needed to act as every account signed in on the machine. A dump of its memory is that material in a file, and it is what credential-theft tools produce to carry away. The file says itself which process it is a dump of; its name does not matter and is usually changed.",
+            "Find out who made it and when. Delete it securely, and change the password of every account that was signed in on this machine at that time.",
+            "T1003.001",
+        ));
+    }
+    let ntds: Vec<String> = f.secret_copies.iter().filter(|c| c.kind == "NTDS").map(copy).collect();
+    if !ntds.is_empty() {
+        out.push(finding(
+            "HF-CRED-NTDS-COPY",
+            Severity::High,
+            "A copy of an Active Directory database lies on this machine",
+            ntds.join(" | "),
+            "ntds.dit is a domain controller's database: every account of the domain and its password hash. A copy outside a domain controller's own data folder means somebody took the whole domain's credentials.",
+            "Find out where it came from. If it is not a deliberate, protected backup, the domain's accounts have to be treated as compromised (including the krbtgt account).",
+            "T1003.003",
+        ));
+    }
     let moves: Vec<String> = f.stores.iter().filter(|s| matches!(s.grade, Grade::Pointer | Grade::Protected) && !s.cloud).map(line).collect();
     if !moves.is_empty() {
         out.push(finding(
@@ -282,6 +479,37 @@ pub fn judge(f: &Facts) -> Vec<Finding> {
     }
     out
 }
+
+#[cfg(test)]
+/// Tests only. A hive file built by hand from the documented layout, with the given top-level keys:
+/// header, one bin, a root key record, a subkey list and one key record per name.
+pub(crate) fn hive_file(keys: &[&str], list_kind: &[u8; 2]) -> Vec<u8> {
+    let mut b = vec![0u8; 0x1000 + 0x400 + keys.len() * 0x100];
+    b[..4].copy_from_slice(b"regf");
+    b[0x24..0x28].copy_from_slice(&0x20u32.to_le_bytes()); // the root key's cell
+    b[0x1000..0x1004].copy_from_slice(b"hbin");
+    let nk = |b: &mut Vec<u8>, at: usize, name: &str, subkeys: u32, list: u32| {
+        let d = 0x1000 + at + 4;
+        b[d..d + 2].copy_from_slice(b"nk");
+        b[d + 2..d + 4].copy_from_slice(&0x20u16.to_le_bytes());
+        b[d + 0x14..d + 0x18].copy_from_slice(&subkeys.to_le_bytes());
+        b[d + 0x1C..d + 0x20].copy_from_slice(&list.to_le_bytes());
+        b[d + 0x48..d + 0x4A].copy_from_slice(&(name.len() as u16).to_le_bytes());
+        b[d + 0x4C..d + 0x4C + name.len()].copy_from_slice(name.as_bytes());
+    };
+    nk(&mut b, 0x20, "ROOT", keys.len() as u32, 0x200);
+    let l = 0x1000 + 0x200 + 4;
+    b[l..l + 2].copy_from_slice(list_kind);
+    b[l + 2..l + 4].copy_from_slice(&(keys.len() as u16).to_le_bytes());
+    let step = if list_kind == b"li" { 4 } else { 8 };
+    for (i, name) in keys.iter().enumerate() {
+        let at = 0x400 + i * 0x100;
+        b[l + 4 + i * step..l + 8 + i * step].copy_from_slice(&(at as u32).to_le_bytes());
+        nk(&mut b, at, name, 0, 0);
+    }
+    b
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -346,5 +574,96 @@ mod tests {
         assert_eq!(up.len(), 2);
         assert_eq!(up[0].0, "a Group Policy file holds a password");
         assert_eq!(up[1], ("another user's stored credentials can be read", "PC\\ann (S-1-5-21-1-2-3-1001) (wherever that credential is accepted)".to_string()));
+    }
+
+    #[test]
+    fn copies_of_what_holds_the_sign_in_secrets() {
+        // A registry hive: "regf", and at byte 48 the end of its own original path in UTF-16.
+        let hive = |inner: &str| {
+            let mut b = b"regf".to_vec();
+            b.resize(48, 0);
+            b.extend(inner.encode_utf16().flat_map(|u| u.to_le_bytes()));
+            b.resize(4096, 0);
+            b
+        };
+        assert_eq!(hive_copy_kind("backup1.tmp", &hive(r"emRoot\System32\Config\SAM")), Some("SAM"));
+        // The field holds the last 32 characters of the path, as Windows writes it.
+        assert_eq!(hive_copy_kind("x", &hive(r"emRoot\System32\Config\SECURITY")), Some("SECURITY"));
+        // No path inside (as some tools write it): the file's own name decides.
+        assert_eq!((hive_copy_kind("system.save", &hive("")), hive_copy_kind("SAM", &hive("")), hive_copy_kind("notes.hiv", &hive(""))), (Some("SYSTEM"), Some("SAM"), None));
+        // A user's own hive, and a file that is only named like one, are not it.
+        assert_eq!((hive_copy_kind("sam.save", &hive(r"\??\C:\Users\ann\ntuser.dat")), hive_copy_kind("sam.save", b"not a hive at all, just a name"), hive_copy_kind("sam", b"")), (None, None, None));
+        let mut ese = vec![0u8; 16];
+        ese[4..8].copy_from_slice(&[0xEF, 0xCD, 0xAB, 0x89]);
+        assert_eq!((ntds_copy("NTDS.dit", &ese), ntds_copy("other.dit", &ese), ntds_copy("ntds.dit", b"regf....")), (true, false, false));
+
+        // A memory dump, laid out as Windows writes one: header, stream directory, module list, name.
+        let dump = |program: &str| {
+            let name: Vec<u8> = program.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+            let mut b = b"MDMP".to_vec();
+            b.extend([0x93, 0xA7, 0, 0]);
+            b.extend(2u32.to_le_bytes()); // two streams
+            b.extend(32u32.to_le_bytes()); // the directory follows the header
+            b.resize(32, 0);
+            for (kind, size, at) in [(3u32, 0u32, 0u32), (4, 112, 56)] {
+                b.extend(kind.to_le_bytes());
+                b.extend(size.to_le_bytes());
+                b.extend(at.to_le_bytes());
+            }
+            b.extend(1u32.to_le_bytes()); // one module, at byte 56
+            let mut module = vec![0u8; 108];
+            module[20..24].copy_from_slice(&168u32.to_le_bytes());
+            b.extend(module);
+            b.extend((name.len() as u32).to_le_bytes()); // the name, at byte 168
+            b.extend(name);
+            b
+        };
+        let read_from = |bytes: Vec<u8>| move |at: u64, len: usize| bytes.get(at as usize..at as usize + len).map(<[u8]>::to_vec);
+        let of = |bytes: Vec<u8>| dump_of(&mut read_from(bytes));
+        assert_eq!(of(dump(r"C:\Windows\System32\lsass.exe")).as_deref(), Some(r"C:\Windows\System32\lsass.exe"));
+        assert_eq!(of(dump(r"C:\Program Files\App\app.exe")).as_deref(), Some(r"C:\Program Files\App\app.exe"));
+        assert_eq!([is_lsass(r"C:\Windows\System32\lsass.exe"), is_lsass(r"C:\WINDOWS\system32\LSASS.EXE"), is_lsass(r"C:\Tools\notlsass.exe"), is_lsass(r"C:\lsass.exe.bak"), is_lsass("")], [true, true, false, false, false]);
+        // Not a dump, and a dump cut short anywhere: no answer and no crash.
+        assert_eq!(of(b"MZ this is a program, not a dump of one, padded to be long enough".to_vec()), None);
+        let whole = dump(r"C:\Windows\System32\lsass.exe");
+        for cut in 0..whole.len() {
+            let _ = of(whole[..cut].to_vec());
+        }
+        assert_eq!(of(whole[..100].to_vec()), None);
+
+        // A saved Remote Desktop connection, as the Remote Desktop client writes it.
+        let rdp = "screen mode id:i:2\r\nfull address:s:files01.corp.example\r\nusername:s:CORP\\ann\r\ngatewayhostname:s:gw.example.org\r\npassword 51:b:01000000D08C9DDF0115D1118C7A00C04FC297EB01000000\r\n";
+        assert_eq!(look("rdp", rdp), Some((r"to files01.corp.example as CORP\ann through gateway gw.example.org, with a saved password".to_string(), Grade::Protected)));
+        assert_eq!(look("rdp", "full address:s:10.1.2.9\r\nprompt for credentials:i:1\r\n"), Some(("to 10.1.2.9".to_string(), Grade::Pointer)));
+        assert_eq!((look("rdp", "screen mode id:i:2\r\n"), look("rdp", "")), (None, None));
+
+        let c = |kind: &'static str, path: &str, others: &[&str]| SecretCopy { path: path.into(), kind, len: 65_536, modified: Some(1_800_000_000), others: others.iter().map(|s| s.to_string()).collect() };
+        let got = judge(&Facts { wdigest: Some(0), run_as_ppl: Some(1), secret_copies: vec![c("SAM", r"C:\Users\Public\s.tmp", &["BUILTIN\\Users (S-1-5-32-545)"]), c("SYSTEM", r"C:\Users\Public\y.tmp", &[]), c("LSASS dump", r"C:\Windows\Temp\debug.bin", &[]), c("NTDS", r"D:\x\ntds.dit", &[])], ..Default::default() });
+        assert_eq!(got.iter().map(|x| (x.id, x.severity, x.attack)).collect::<Vec<_>>(), [("HF-CRED-HIVE-COPY", Severity::High, "T1003.002"), ("HF-CRED-LSASS-DUMP", Severity::High, "T1003.001"), ("HF-CRED-NTDS-COPY", Severity::High, "T1003.003")]);
+        assert_eq!(got[0].evidence, r"SAM hive: C:\Users\Public\s.tmp (65536 bytes; last written 2027-01-15T08:00:00Z; readable by BUILTIN\Users (S-1-5-32-545)) | SYSTEM hive: C:\Users\Public\y.tmp (65536 bytes; last written 2027-01-15T08:00:00Z)");
+        // The SYSTEM hive alone unlocks nothing by itself: said, lower.
+        let alone = judge(&Facts { wdigest: Some(0), run_as_ppl: Some(1), secret_copies: vec![c("SYSTEM", r"C:\b\system.bak", &[])], ..Default::default() });
+        assert_eq!(alone.iter().map(|x| (x.id, x.severity)).collect::<Vec<_>>(), [("HF-CRED-HIVE-COPY", Severity::Low)]);
+    }
+
+    #[test]
+    fn a_hive_is_told_by_its_own_keys() {
+        let keys_of = |bytes: Vec<u8>| hive_top_keys(&mut |at: u64, len: usize| bytes.get(at as usize..at as usize + len).map(<[u8]>::to_vec));
+        // The three that matter, as their top-level keys are on a real Windows, whatever the list form.
+        assert_eq!(keys_of(hive_file(&["SAM"], b"lh")), Some(vec!["SAM".to_string()]));
+        assert_eq!(keys_of(hive_file(&["Policy", "RXACT", "Cache", "SAM"], b"lf")).map(|k| hive_kind_by_keys(&k)), Some(Some("SECURITY")));
+        assert_eq!(keys_of(hive_file(&["Select", "MountedDevices", "ControlSet001", "Setup"], b"li")).map(|k| hive_kind_by_keys(&k)), Some(Some("SYSTEM")));
+        assert_eq!(hive_kind_by_keys(&["SAM".to_string()]), Some("SAM"));
+        // A user's hive and a software hive are hives, and not these.
+        assert_eq!(keys_of(hive_file(&["Software", "Environment", "Console"], b"lh")).map(|k| hive_kind_by_keys(&k)), Some(None));
+        assert_eq!(hive_kind_by_keys(&["SAM".to_string(), "Software".to_string()]), None);
+        assert_eq!(keys_of(hive_file(&[], b"lh")), Some(vec![]));
+        // Not a hive, and a hive cut short anywhere: no answer and no crash.
+        assert_eq!(keys_of(b"regf".to_vec()), None);
+        assert_eq!(keys_of(vec![0u8; 8192]), None);
+        let whole = hive_file(&["SAM"], b"lh");
+        for cut in (0..whole.len()).step_by(37) {
+            let _ = keys_of(whole[..cut].to_vec());
+        }
     }
 }

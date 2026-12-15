@@ -11,12 +11,12 @@ proven with is in `TRACKING.md`; how to use the tool is in `docs/HELP.md`.
 | 0 Foundation | **Done**, run on a real PC | resume (dropped), signing (phase 10) |
 | 1 Identity | **Done** for a workgroup PC | `--ad`, Entra join details, domain and Entra machines |
 | 2 Defences and hardening | **Done**, run on a real PC | third-party antivirus, most High findings never seen firing |
-| 3 Software, drivers, browsers | **Done**, run on a real PC; known-bad driver list added | Firefox, package managers, Office add-ins |
+| 3 Software, drivers, browsers | **Done**, run on a real PC; known-bad driver list added; editor extensions added 2026-12-13 (Office add-ins are in `persistence`) | Firefox, package managers |
 | 4 Persistence | **Done**, run on a real PC; the quieter places added 2026-12-13 (Active Setup, print monitors and processors, time providers, netsh helpers, logon script, screensaver, shortcut targets, the startup list's switch) | shell extensions, Winsock providers, task triggers |
 | Escalation paths (ways up) | **Done**, run and corrected three times on a real PC; named pipes added 2026-12-10 | shell extensions, print monitors |
 | 5 Live state and lateral movement | **Mostly done** (sections `lateral`, `processes`), run on a real PC 2026-12-09; packaged apps fixed 2026-12-10; WinRM listeners, TrustedHosts, CredSSP added 2026-12-10; services behind shared svchost ports and the firewall profiles in each listener's note 2026-12-12, run on a real PC | open connections, VPN profiles, Kerberos and LDAP settings (saved Wi-Fi networks and two Remote Desktop switches built 2026-12-13) |
 | 6 Files, downloads, hidden data | **About three quarters done** (`downloads`, `streams`); chat-app folders and PerfLogs added 2026-12-10; `--ioc` built and run 2026-12-12 | `--ads full`, timestamp tricks, shadow copies |
-| 7 Credentials | **Done within the owner's scope** (section `credentials`) | Kerberos tickets, browser saved-login counts, IIS and SCCM files, dump and hive copies |
+| 7 Credentials | **Done within the owner's scope** (section `credentials`); copies of the password hives, dumps of the sign-in process, directory database copies and saved Remote Desktop files added 2026-12-13 | Kerberos tickets, browser saved-login counts, IIS and SCCM files |
 | 8 Event log | **Done but for Sysmon** (section `events`); run elevated and not on a real PC 2026-12-12 | Sysmon if present, firewall profile changes; seven of the newer checks have had no real event to fire on (see TRACKING.md) |
 | 9 Correlation, scoring, fleet | **About half done**: six joined findings, score (redone 2026-12-12), baseline, allowlist, timeline, ATT&CK map; run on a real PC 2026-12-12 | fleet comparison (`--jsonl`, the line-per-record export for a SIEM, built 2026-12-13) |
 | 10 Release | **Not started**, except the Defender finding and the allowlisting decision | signing, security-team notes, other kinds of machine, performance record |
@@ -379,7 +379,8 @@ and `ExtensionInstallForcelist` policy entries (machine and loaded users). Findi
 policy (Medium), not updating from the browser's store (Low), access to every website (Info).
 NOT BUILT: matching drivers against a published vulnerable-driver list by hash; Firefox;
 MSI records and App Paths; Program Files itself is not walked for signatures; package managers
-and runtimes; Office add-ins, VS Code extensions; OpenSSH `authorized_keys`. Remote access tools
+and runtimes; OpenSSH `authorized_keys`. BUILT 2026-12-13: editor extensions (VS Code and the
+editors built on it), with one installed from a file pointed out. Remote access tools
 are recognised by installed name only, not by service or running process (phase 5).
 - Registry: uninstall keys (64-bit, 32-bit, per-user), MSI records, Store packages, App Paths.
 - Folders: Program Files, Program Files (x86), ProgramData, each user's AppData Local,
@@ -427,8 +428,11 @@ its list of shell items), and StartupApproved (an entry switched off in the star
 marked and left out of the findings). COM class overrides and PowerShell profiles were built
 earlier.
 NOT BUILT: shell extensions, Winsock providers, BITS jobs as persistence, Group Policy logon
-scripts, the task's triggers and stored credentials, the filters and bindings of WMI
-subscriptions, process environment.
+scripts, the filters and bindings of WMI
+subscriptions, process environment. BUILT 2026-12-13: what starts each task (its triggers),
+whether it signs in with a stored password (`HF-PERS-TASK-STORED-PASSWORD`, High when the
+account is on `--privileged-list`), Office add-ins (also Click-to-Run's own registry) and files
+in Word's and Excel's startup folders.
 ~~NOT BUILT: Active Setup, COM class overrides, shell extensions, print and port monitors, time~~
 ~~providers, netsh helpers, Winsock providers, BITS jobs, PowerShell profiles, logon scripts,~~
 ~~screensaver, where a startup shortcut points, the task's triggers and stored credentials, the~~
@@ -608,7 +612,8 @@ Presence, kind, owner and age only. Never values. (Age: NOT BUILT.)
 - BUILT: Azure CLI, Az PowerShell, AWS, gcloud and kube files; Entra Connect; signs of an
   admin workstation (added 2026-12-09). NOT BUILT: Graph SDK, Azure Arc and VM identity.
 - BUILT: PuTTY, WinSCP, FileZilla, SSH private keys and whether they are encrypted, saved
-  Remote Desktop servers. NOT BUILT: saved RDP files, RDCMan, mRemoteNG, VNC registry
+  Remote Desktop servers. BUILT 2026-12-13: saved Remote Desktop connection files (where to,
+  as whom, whether a password is saved in them). NOT BUILT: RDCMan, mRemoteNG, VNC registry
   passwords, SSH agent keys.
 - ~~Developer files: `.git-credentials`, `.netrc`, `.npmrc`, `.env`, Docker `config.json`,
   GitHub CLI hosts file, Terraform state.~~ (dropped 2026-12-09 by the owner: "We dont need
@@ -622,7 +627,10 @@ Presence, kind, owner and age only. Never values. (Age: NOT BUILT.)
 - ~~Browsers: saved-login count per profile.~~ (out of scope 2026-12-09 unless the owner asks:
   personal things.)
 - PARTLY: readable SAM, SYSTEM or SECURITY files (BUILT for the live files). NOT BUILT:
-  backups and shadow copies of them, LSASS dump files, `NTDS.dit` copies.
+  backups and shadow copies of them. BUILT 2026-12-13: copies of the SAM, SECURITY and SYSTEM
+  hives (told by the hive's own top-level keys, whatever the file is called), dumps of the
+  sign-in process (told by the dump's own module list), and `ntds.dit` copies, in the drive
+  roots, the temporary and shared folders and each user's desktop, download and document folders.
 - BUILT (see "Escalation paths" above): AlwaysInstallElevated; service permissions and service
   registry keys writable by users; writable service, task and autorun binaries; writable
   Program Files subfolders and folders on PATH; rights such as SeImpersonate held by accounts

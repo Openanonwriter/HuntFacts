@@ -78,7 +78,8 @@ fn inspect(a: &mut Autorun, cache: &mut Cache) {
         Ok(true) => {
             a.exists = Some(true);
             // A shortcut is not a program; where it points is not read.
-            if !a.target.to_lowercase().ends_with(".lnk") {
+            // Nor is an add-in's manifest: it names the program, it is not one.
+            if !a.target.to_lowercase().ends_with(".lnk") && !a.target.to_lowercase().ends_with(".vsto") {
                 let key = a.target.to_lowercase();
                 let (sig, signer) = cache.signed.entry(key).or_insert_with(|| sign::check_program(file).unwrap_or(("not checked", None))).clone();
                 (a.signature, a.signer) = (sig, signer);
@@ -308,7 +309,11 @@ fn tasks(f: &mut Facts, cache: &mut Cache, budget: &Budget, errors: &mut Vec<Str
             for (program, args) in &t.actions {
                 let command = if args.is_empty() { program.clone() } else { format!("{program} {args}") };
                 let target = resolve(&payload(&command).unwrap_or_else(|| program.trim_matches('"').to_string()));
-                let mut a = Autorun { kind: "scheduled task", name: name.clone(), location: p.display().to_string(), scope: "machine".into(), account: t.user.clone(), command, target, enabled: t.enabled, ..Default::default() };
+                let mut a = Autorun { kind: "scheduled task", name: name.clone(), location: p.display().to_string(), scope: "machine".into(), account: t.user.clone(), command, target, enabled: t.enabled, starts: t.triggers.join(", "), stored_password: t.logon_type.eq_ignore_ascii_case("Password"), ..Default::default() };
+                // An account written as a SID is shown with its name.
+                if a.account.starts_with("S-1-") {
+                    a.account = acl::display(&a.account);
+                }
                 inspect(&mut a, cache);
                 f.autoruns.push(a);
             }
@@ -558,6 +563,92 @@ fn more_places(f: &mut Facts, cache: &mut Cache) {
     }
 }
 
+/// Add-ins the Office programs load, and files in the folders Word and Excel open at every
+/// start. Office installed by Click-to-Run (the usual kind) keeps its own add-ins and their
+/// classes in its own copy of the registry: both places are read.
+fn office(f: &mut Facts, cache: &mut Cache) {
+    let c2r = r"SOFTWARE\Microsoft\Office\ClickToRun\REGISTRY\MACHINE\Software";
+    // Where add-ins are registered: (hive, path of the Office key, registry view, whose, shown as)
+    let mut homes: Vec<(Root, String, View, String, String)> = vec![
+        (Root::Machine, r"SOFTWARE\Microsoft\Office".into(), View::Native64, "machine".into(), r"HKLM\SOFTWARE\Microsoft\Office".into()),
+        (Root::Machine, r"SOFTWARE\Microsoft\Office".into(), View::Wow32, "machine".into(), r"HKLM\SOFTWARE\Microsoft\Office (32-bit)".into()),
+        (Root::Machine, format!(r"{c2r}\Microsoft\Office"), View::Native64, "machine".into(), format!(r"HKLM\{c2r}\Microsoft\Office")),
+        (Root::Machine, format!(r"{c2r}\Wow6432Node\Microsoft\Office"), View::Native64, "machine".into(), format!(r"HKLM\{c2r}\Wow6432Node\Microsoft\Office")),
+    ];
+    // Where an add-in's class is looked up, in the order tried.
+    let mut classes: Vec<(Root, String, View)> = vec![(Root::Machine, r"SOFTWARE\Classes".into(), View::Native64), (Root::Machine, r"SOFTWARE\Classes".into(), View::Wow32), (Root::Machine, format!(r"{c2r}\Classes"), View::Native64), (Root::Machine, format!(r"{c2r}\Classes\Wow6432Node"), View::Native64)];
+    if let Ok(Some(users)) = Key::open(Root::Users, "", View::Native64) {
+        for sid in users.subkeys().unwrap_or_default() {
+            if sid.ends_with("_Classes") {
+                classes.insert(0, (Root::Users, sid.clone(), View::Native64));
+            } else {
+                homes.push((Root::Users, format!(r"{sid}\Software\Microsoft\Office"), View::Native64, format!("user {sid}"), format!(r"HKU\{sid}\Software\Microsoft\Office")));
+            }
+        }
+    }
+    let library = |progid: &str| -> Option<String> {
+        classes.iter().find_map(|(root, base, view)| {
+            let clsid = Key::open(*root, &format!(r"{base}\{progid}\CLSID"), *view).ok().flatten()?.string("")?;
+            let server = Key::open(*root, &format!(r"{base}\CLSID\{clsid}\InprocServer32"), *view).ok().flatten()?;
+            let dll = server.string("").unwrap_or_default();
+            // An add-in written for .NET names the runtime as its library and itself as CodeBase.
+            if dll.to_lowercase().ends_with("mscoree.dll") { server.string("CodeBase").map(|c| crate::persist::file_url(&c)).or(Some(dll)) } else { Some(dll).filter(|d| !d.trim().is_empty()) }
+        })
+    };
+    for (root, base, view, scope, shown) in &homes {
+        let Ok(Some(office)) = Key::open(*root, base, *view) else { continue };
+        for app in office.subkeys().unwrap_or_default() {
+            let Ok(Some(addins)) = Key::open(*root, &format!(r"{base}\{app}\Addins"), *view) else { continue };
+            for progid in addins.subkeys().unwrap_or_default() {
+                let Ok(Some(k)) = Key::open(*root, &format!(r"{base}\{app}\Addins\{progid}"), *view) else { continue };
+                let load = k.dword("LoadBehavior");
+                // An add-in made with Visual Studio's Office tools names a manifest file; a COM add-in a class.
+                let command = k.string("Manifest").map(|m| crate::persist::file_url(m.split('|').next().unwrap_or(&m))).or_else(|| library(&progid)).unwrap_or_default();
+                let mut a = Autorun {
+                    kind: "office add-in",
+                    name: format!("{app}: {}", k.string("FriendlyName").filter(|n| !n.trim().is_empty() && !n.starts_with('@')).map_or(progid.clone(), |n| format!("{n} ({progid})"))),
+                    location: format!(r"{shown}\{app}\Addins\{progid}"),
+                    scope: scope.clone(),
+                    target: resolve(&command),
+                    command,
+                    enabled: crate::persist::addin_loads_at_start(load),
+                    state: crate::persist::addin_load_words(load),
+                    ..Default::default()
+                };
+                // Registered for the program but its class is not: Office has nothing to load.
+                if a.command.is_empty() {
+                    (a.enabled, a.state) = (false, "a leftover: its class is not registered, so nothing is loaded");
+                }
+                // A manifest names the add-in; its library lies beside it under the same name.
+                if a.target.to_lowercase().ends_with(".vsto") {
+                    let beside = Path::new(&a.target).with_extension("dll");
+                    if beside.is_file() {
+                        a.target = beside.display().to_string();
+                    }
+                }
+                inspect(&mut a, cache);
+                f.autoruns.push(a);
+            }
+        }
+    }
+    // Word opens every template and add-in in its STARTUP folder, Excel every file in XLSTART.
+    let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+    if let Ok(users) = std::fs::read_dir(format!(r"{drive}\Users")) {
+        for user in users.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())) {
+            for (folder, app) in [(r"AppData\Roaming\Microsoft\Word\STARTUP", "Word"), (r"AppData\Roaming\Microsoft\Excel\XLSTART", "Excel")] {
+                let dir = user.path().join(folder);
+                let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+                let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_file() && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("~$") || n.eq_ignore_ascii_case("desktop.ini"))).collect();
+                files.sort();
+                for file in files {
+                    let path = file.display().to_string();
+                    f.autoruns.push(Autorun { kind: "office startup file", name: format!("{app}: {}", file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), location: dir.display().to_string(), scope: format!("user folder {}", user.file_name().to_string_lossy()), command: path.clone(), target: path, exists: Some(true), signature: "not checked", enabled: true, ..Default::default() });
+                }
+            }
+        }
+    }
+}
+
 pub fn collect(budget: &Budget, errors: &mut Vec<String>) -> Facts {
     let mut f = Facts::default();
     let mut cache = Cache::default();
@@ -567,6 +658,7 @@ pub fn collect(budget: &Budget, errors: &mut Vec<String>) -> Facts {
     run_keys(&mut f, &mut cache, &off);
     startup_folders(&mut f, &mut cache, &off);
     more_places(&mut f, &mut cache);
+    office(&mut f, &mut cache);
     com_overrides(&mut f, budget);
     wmi_subscriptions(&mut f, errors);
     services(&mut f, &mut cache, budget, errors);

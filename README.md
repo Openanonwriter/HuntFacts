@@ -36,9 +36,9 @@ program on a real Windows PC. To test the Windows parts by hand on a throw-away 
 **Since 2026-12-12 every test has to prove its pass.** `scripts\prove.ps1` runs the tests as a
 normal user and again as administrator (one UAC prompt) and lists, test by test, where each
 passed; no test may pass without checking something, and a test in the source enforces that.
-Twenty-nine of the tests compare the tool's reading with Windows' own answer. Last result on the
-development PC (2026-12-13): 182 of 189 proved, 0 failed; 6 need the planted fixtures and 1 (drivers) was
-left out on request. `docs/HELP.md` section 9 has the rules; `TRACKING.md` sections 0d, 0e and 0f the runs.
+Thirty-four of the tests compare the tool's reading with Windows' own answer. Last result on the
+development PC (2026-12-13): 191 of 198 proved, 0 failed; 6 need the planted fixtures and 1 (drivers) was
+left out on request. `docs/HELP.md` section 9 has the rules; `TRACKING.md` sections 0d to 0g the runs.
 
 **Added 2026-12-13:** startup shortcuts are read (the entry is the program a shortcut points
 at), entries switched off in the startup list are marked and no longer reported as starting,
@@ -48,7 +48,10 @@ Remote Desktop switches, and `--jsonl` (one JSON object per line for a SIEM). La
 day: `--privileged-list` (your own list of accounts that must not be signed in on ordinary
 machines), the connections open at the moment of the run, each user's SSH targets, LDAP,
 Kerberos and NTLM settings, files in drive roots, deleted folders that hold programs, shadow
-copy state, and `--ads full` (hidden streams on whole drives).
+copy state, and `--ads full` (hidden streams on whole drives). Third batch: copies of the
+password hives and dumps of the sign-in process left on disk (told by what is inside the file,
+not by its name), saved Remote Desktop files, Office add-ins, what starts each scheduled task
+and whether it holds a stored password, and code editor extensions.
 
 | Part | State |
 | --- | --- |

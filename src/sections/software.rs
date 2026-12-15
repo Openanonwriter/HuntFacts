@@ -40,6 +40,9 @@ pub fn records(f: &Facts) -> Vec<Record> {
     for p in f.packages.iter().filter(|p| p.outside_store) {
         out.push(Record { kind: "PACKAGE", fields: vec![("name", Json::s(p.full_name.clone())), ("path", Json::s(p.path.clone())), ("outside_store", Json::Bool(true))] });
     }
+    for e in &f.editor_extensions {
+        out.push(Record { kind: "EDITOREXT", fields: vec![("editor", Json::s(e.editor)), ("id", Json::s(e.id.clone())), ("version", Json::s(e.version.clone())), ("publisher", Json::s(e.publisher.clone())), ("installed_from", Json::s(match e.source.as_str() { "gallery" => "the marketplace", "vsix" => "a file", "" => "not said", other => other })), ("user", Json::s(e.user.clone()))] });
+    }
     out
 }
 
@@ -78,6 +81,7 @@ mod tests {
             }],
             unnamed: 3,
             packages: vec![Package { full_name: "A_1_x64__p".into(), path: r"C:\Windows\SystemApps\A".into(), outside_store: false }, Package { full_name: "Dev_1_x64__q".into(), path: r"D:\src\Dev".into(), outside_store: true }],
+            editor_extensions: vec![],
         };
         let t: Vec<String> = records(&f).iter().map(|r| format!("{} {}", r.kind, r.fields.iter().map(|(k, v)| format!("{k}={}", v.text())).collect::<Vec<_>>().join(" "))).collect();
         assert_eq!(t, [

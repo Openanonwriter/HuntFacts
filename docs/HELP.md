@@ -226,9 +226,12 @@ application control, Office macros, root certificates, setup leftovers.
 | `HF-HARD-SMARTSCREEN-OFF`, `HF-HARD-OFFICE-MACROS-ALL`, `HF-HARD-ROOT-KEY-ON-MACHINE` | SmartScreen off; all Office macros allowed; a trusted root certificate whose private key is on this machine. |
 
 ### `software` (quick)
-Every installed program on record (64-bit, 32-bit, per user) and packaged apps.
+Every installed program on record (64-bit, 32-bit, per user), packaged apps, and the
+extensions of code editors (VS Code and the editors built on it), from each editor's own list.
 Findings: `HF-SW-INSTALL-DIR-WRITABLE` (also a way up), `HF-SW-REMOTE-ACCESS`,
-`HF-SW-INTRUDER-TOOLS`, `HF-SW-PACKAGE-OUTSIDE-STORE`, `HF-SW-FOLDER-GONE`.
+`HF-SW-INTRUDER-TOOLS`, `HF-SW-PACKAGE-OUTSIDE-STORE`, `HF-SW-FOLDER-GONE`,
+`HF-SW-EDITOR-EXTENSIONS` (the list), `HF-SW-EDITOR-EXTENSION-FROM-FILE` (one installed from a
+file, not from the editor's marketplace).
 
 ### `drivers` (quick)
 Every kernel driver Windows has an entry for: file, state, signer, maker, version; the
@@ -253,7 +256,10 @@ Everything that starts by itself: services, Run keys of the machine and of every
 startup folders, scheduled tasks, WMI subscriptions (elevated only), sign-in and boot hooks,
 COM classes a user's registry replaces, Active Setup, a user's logon script and screensaver,
 and the libraries the print spooler, the Windows Time service and netsh load because the
-registry names them. A shortcut in a startup folder is read: the entry is the program it
+registry names them; Office add-ins (Click-to-Run Office keeps its own in its own copy of the
+registry, which is read too) and files in Word's and Excel's startup folders. For a scheduled
+task the record says what starts it and whether it signs in with a stored password (task
+files need administrator). A shortcut in a startup folder is read: the entry is the program it
 points at and what it gives that program, not the shortcut file. An entry switched off in
 Task Manager's or Settings' startup list is still listed, marked `enabled=no` and "switched
 off in the startup list", and is left out of the findings: it does not start. Windows' own
@@ -269,6 +275,8 @@ services, tasks and libraries are counted, not listed.
 | `HF-PERS-HOOK`, `HF-PERS-WMI-SUBSCRIPTION`, `HF-PERS-COM-OVERRIDE` | A sign-in or boot hook that is not as Windows ships it; WMI subscriptions; a user's registry replacing a machine COM class. |
 | `HF-PERS-PRINT-MONITOR`, `HF-PERS-PRINT-PROCESSOR`, `HF-PERS-TIME-PROVIDER`, `HF-PERS-NETSH-HELPER` | A library that is not part of Windows is registered to be loaded by the print spooler (as SYSTEM), by the Windows Time service, or by netsh each time it runs. Low when a maker's trusted signature vouches for it (printer makers register monitors); High when it is unsigned, untrusted, or sits in a folder users' programs can write to. |
 | `HF-PERS-LOGON-SCRIPT`, `HF-PERS-SCREENSAVER` | A user's registry names a script to run at every sign-in (`UserInitMprLogonScript`); a user's screensaver is a program that is not part of Windows. |
+| `HF-PERS-TASK-STORED-PASSWORD` | A scheduled task signs in with an account's stored password, which an administrator of the machine can read back. Low; High when the account is on your `--privileged-list`. |
+| `HF-PERS-OFFICE-ADDIN`, `HF-PERS-OFFICE-STARTUP-FILE` | Office add-ins from makers other than Microsoft that load when the Office program starts (Info; an unsigned one is also under `HF-PERS-UNSIGNED`); a file in Word's STARTUP or Excel's XLSTART folder, which the program opens at every start (Medium). |
 
 ### `processes` (quick)
 The running programs, as Windows' management service lists them (HuntFacts opens no process
@@ -308,7 +316,8 @@ domain.
 | `HF-CRED-READABLE-BY-OTHERS` | One user's stored credentials can be read by other users (also a way up). |
 | `HF-CRED-CLOUD-TOKENS`, `HF-CRED-PLAIN-STORED`, `HF-CRED-PS-HISTORY` | Cloud sign-in tokens on the machine; passwords or keys usable as they lie; command history that may hold passwords. |
 | `HF-CRED-ENTRA-CONNECT`, `HF-CRED-ADMIN-TOOLS` | The machine synchronises the directory; tenant or domain administration tools are installed, so accounts used here are likely privileged. |
-| `HF-CRED-SAVED-CONNECTIONS` | Where this machine's users can go from here. |
+| `HF-CRED-SAVED-CONNECTIONS` | Where this machine's users can go from here, saved Remote Desktop connection files among them (where to, as whom, and whether a password is saved in the file). |
+| `HF-CRED-HIVE-COPY`, `HF-CRED-LSASS-DUMP`, `HF-CRED-NTDS-COPY` | A copy of the SAM, SECURITY or SYSTEM registry hive, a memory dump of the Windows sign-in process, or a copy of an Active Directory database lies in a drive root, a temporary or shared folder, or a user's desktop, download or document folder. Each is told by what is inside the file (a hive's own top-level keys, a dump's own list of modules), so a renamed copy is found and a file that only has the name is not. High; a SYSTEM hive alone is Low. |
 
 ### `lateral` (quick)
 What lets a sign-in be captured, passed on or reused across machines, and what this machine
@@ -486,13 +495,13 @@ For reading the `.txt` data part or the JSON `records`. One line or object per f
 | identity | `ACCOUNT`, `GROUP`, `MEMBER`, `POLICY`, `JOIN`, `RIGHT`, `LOGON`, `DESKTOP`, `PROFILE`, `PRIVILEGEDLIST` |
 | defences | `AV`, `DEFENDER`, `EXCLUSION`, `ASR`, `AGENT` |
 | hardening | `UAC`, `BOOT`, `VBS`, `FIREWALL`, `FWRULES`, `FWRULE`, `BITLOCKER`, `SHADOWCOPIES`, `TPM`, `SERVICE`, `LOGGING`, `AUDIT`, `UPDATE`, `UPDATES`, `PRINTING`, `APPCONTROL`, `SCRIPTS`, `OFFICE`, `ROOTCERT` |
-| software | `SOFTWARE`, `PROGRAM`, `PACKAGE` |
+| software | `SOFTWARE`, `PROGRAM`, `PACKAGE`, `EDITOREXT` |
 | drivers | `DRIVERS`, `DRIVER` |
 | browsers | `BROWSERS`, `EXTENSION` |
 | persistence | `PERSISTENCE`, `AUTORUN`, `HOOK`, `PLACE`, `COMOVERRIDE`, `PSPROFILE` |
 | processes | `PROCESSES`, `PROCESS` |
 | environment | `ENV`, `PATHENTRY` |
-| credentials | `LSA`, `ADMINSIGNS`, `GPPPASSWORD`, `CREDSTORE` |
+| credentials | `LSA`, `ADMINSIGNS`, `GPPPASSWORD`, `CREDSTORE`, `SECRETCOPY` |
 | lateral | `NETSETTINGS`, `SSH`, `SSHCLIENT`, `CONNECTION`, `NETWORK`, `WIFI`, `SHARE`, `SHAREACCESS`, `LISTEN`, `PIPES`, `WEAKPIPE` |
 | downloads | `DOWNLOADS`, `DOWNLOAD`, `DELETED` |
 | events | `EVENTS`, `EVENT` |
@@ -516,7 +525,8 @@ machine.
 
 `scripts\prove.ps1` runs every test twice: once as you (not elevated) and once as
 administrator (one UAC prompt), then puts the two together and says, test by test, where each
-one passed. It exits 0 only when every test that can be proved on the machine passed in a pass
+one passed. A pass counts only if it ran after the test program was last built: results left
+from an older build are named and not counted. It exits 0 only when every test that can be proved on the machine passed in a pass
 where it could have failed.
 
 ```
@@ -546,8 +556,14 @@ counts, folder permissions, browser extensions, saved credentials, what every St
 shortcut starts, which startup entries are switched off, the saved Wi-Fi networks, the open
 connections (`netstat`, asked before and after), the SSH client's known machines (and
 OpenSSH's own `ssh-keygen` where it is installed), the sign-in protocol settings, the fixed
-drives, that a listed account which is signed in is found, and as
+drives, that a listed account which is signed in is found, the Office add-in keys, the saved
+Remote Desktop files, the editor's extension list, and as
 administrator the audit policy, user rights, the Security log, shadow copies (`vssadmin`),
+what starts each scheduled task and which sign in with a stored password (Task Scheduler's
+own interface),
 Secure Boot and disk
 protection. A test in `src\run.rs` writes a real run as SIEM lines and has Windows read every
-line back. They change nothing; two of them write one temporary file each and remove it.
+line back. One test has Windows write a memory dump of the test program itself and reads the
+hive Windows keeps as the template for new profiles, to prove the readers on real files, and
+plants a hand-made hive copy under a name that says nothing to prove it is found. They change
+nothing on the machine; four of them write temporary files and remove them.

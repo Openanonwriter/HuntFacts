@@ -4,7 +4,7 @@ Kept current after every batch. "Run on a real PC" means the owner's test PC (Wi
 build 26300, workgroup, Microsoft account), through rcalink, elevated and not. README.md has
 what each run was compared with; PLAN.md has the design.
 
-Last updated: 2026-12-13, later (section 0f: `--privileged-list`, open connections, SSH targets, sign-in protocol settings, drive roots, deleted folders, shadow copies, `--ads full`). Before that: 2026-12-13 (section 0e: startup shortcuts read, the startup list's switch, Active Setup, print monitors, time providers, netsh helpers, saved Wi-Fi networks, two Remote Desktop switches, `--jsonl`; 181 tests, 174 proved). Before that: 2026-12-12, later the same day (section 0d: every test now has to prove its pass, as a normal user and as administrator, with `scripts\prove.ps1`; 20 agreement-with-Windows tests; fourteen event-log checks built and run elevated). Before that: 2026-12-12 (section 0c: the firewall default read backwards, the score, the pipe check and seven other corrections; timeline, `--ioc`, ATT&CK map and a new joined finding built and run on this machine). Before that: 2026-12-10 (WinRM listeners/TrustedHosts/CredSSP, chat-app download folders). The installed build is the newest one; its hash is in `dist/SHA256SUMS`.
+Last updated: 2026-12-13, third batch (section 0g: copies of the password hives and sign-in process dumps, saved Remote Desktop files, Office add-ins, task triggers and stored passwords, editor extensions). Before that: 2026-12-13, later (section 0f: `--privileged-list`, open connections, SSH targets, sign-in protocol settings, drive roots, deleted folders, shadow copies, `--ads full`). Before that: 2026-12-13 (section 0e: startup shortcuts read, the startup list's switch, Active Setup, print monitors, time providers, netsh helpers, saved Wi-Fi networks, two Remote Desktop switches, `--jsonl`; 181 tests, 174 proved). Before that: 2026-12-12, later the same day (section 0d: every test now has to prove its pass, as a normal user and as administrator, with `scripts\prove.ps1`; 20 agreement-with-Windows tests; fourteen event-log checks built and run elevated). Before that: 2026-12-12 (section 0c: the firewall default read backwards, the score, the pipe check and seven other corrections; timeline, `--ioc`, ATT&CK map and a new joined finding built and run on this machine). Before that: 2026-12-10 (WinRM listeners/TrustedHosts/CredSSP, chat-app download folders). The installed build is the newest one; its hash is in `dist/SHA256SUMS`.
 
 **History replaced 2026-12-13.** The repository was put back as one commit so that no detail of
 the test PC stays in older versions of these notes. A commit hash named below (and in
@@ -31,6 +31,55 @@ with no bytes to recognise them by, caught because the count was predicted first
 a task file as a way up, an installer's files as downloads, a signed misnamed file missed, a
 card reader's event 104 read as "log wiped", and firewall rules for one service read as
 opening others. Each is now a unit test.
+
+## 0g. Latest run (2026-12-13, third batch): credential copies, Office add-ins, tasks, editor extensions
+
+Chosen by what this PC has real data for: it has Office add-ins, editor extensions and saved
+Remote Desktop files; it has no Firefox, so Firefox was left. Drivers left out of the runs
+(the standing instruction). Nothing on the PC was changed.
+
+| What | Seen on this PC | Compared with Windows |
+|---|---|---|
+| Copies of the SAM, SECURITY and SYSTEM hives, dumps of the sign-in process, `ntds.dit` copies (`HF-CRED-HIVE-COPY`, `HF-CRED-LSASS-DUMP`, `HF-CRED-NTDS-COPY`, `SECRETCOPY` records) | QUIET, rightly: none among the 871 files looked at (0.2 s) | the readers are proved on files Windows wrote: the hive that is the template for new profiles (its top-level keys are found), and a memory dump Windows wrote of the test program itself (it names that program). A planted hand-made hive with the SAM hive's key, named `data.bin`, is FOUND; a real user hive named `sam.save` and the test program's dump named `lsass.dmp` are NOT (`real_hive_and_dump_files_are_read_and_a_renamed_copy_is_found`) |
+| Saved Remote Desktop connection files | FIRED (real): two files that name a machine, neither with a saved password, listed under saved connections | yes: the same files and the same answer on saved passwords as a second reading (`remote_desktop_files_agree_with_windows`) |
+| Office add-ins (`HF-PERS-OFFICE-ADDIN`) | 13 add-in entries, 6 loading at start, all Microsoft's own and signed so: counted, QUIET. One entry whose class is not registered is marked a leftover | yes: the same keys in the same five places, with the same load settings (`office_addins_agree_with_windows`) |
+| Files in Word's and Excel's startup folders (`HF-PERS-OFFICE-STARTUP-FILE`) | QUIET: both folders are empty | unit only |
+| Scheduled tasks: what starts each, and a stored password (`HF-PERS-TASK-STORED-PASSWORD`) | Elevated: 137 task actions read, 34 not Windows' own and listed with what starts them (15 at sign-in, 10 on a schedule, 2 at startup, the rest on events, set times and session changes); none signs in with a stored password, so the finding is QUIET, rightly | yes, as administrator: every task this tool lists is in Task Scheduler's own interface with the same answers on stored password, start at startup and start at sign-in (`task_triggers_and_stored_passwords_agree_with_windows_as_admin`) |
+| Editor extensions (`EDITOREXT` records, `HF-SW-EDITOR-EXTENSIONS`, `HF-SW-EDITOR-EXTENSION-FROM-FILE`) | FIRED (real): two extensions, both from the marketplace, so the from-a-file finding is QUIET | yes: the same ids, versions and sources as PowerShell's reading of the editor's list (`editor_extensions_agree_with_windows`) |
+
+**What real data changed while this was built**
+
+- Office installed by Click-to-Run registers its add-ins' classes in its own copy of the
+  registry, not where Windows looks: the first version found no library for any add-in.
+- An add-in made with Visual Studio's Office tools names a manifest, not a library; the
+  library beside it is what gets its signature checked.
+- A hive's own record of its path holds only the last 32 characters, and a hive saved by a
+  tool may carry none: so a hive is told by its top-level keys, and a user hive that is merely
+  called `sam.save` is not reported.
+
+**Not built in this batch.** Firefox (not on this PC), package managers, shell extensions,
+Winsock providers, the filters behind WMI subscriptions, RDCMan, mRemoteNG and VNC stores (none
+on this PC), Kerberos tickets, IIS and SCCM files, fleet comparison.
+
+**The proof, on the final source** (`scripts\prove.ps1 -SkipDrivers`): 198 tests. 183 passed as
+a normal user AND as administrator, 1 as a normal user only, 7 as administrator only, 0
+failed. Not proved in this run, and said so by the script: the drivers test (left out on
+request) and the 6 `planted_` tests. Nine tests are new; five are comparisons with Windows.
+The first try at the administrator pass did not run (the UAC prompt was cancelled); it was
+run again and both passes are of the same build.
+
+**Elevated run of the tool** (High Mandatory Level by `whoami`): `selftest` passed;
+`--quick --skip drivers`: exit 1, 55 findings (0 Critical, 1 High, 13 Medium, 19 Low, 22
+Info), 12 of 13 sections in full; 2,319 lines for a SIEM. The check for hive copies and dumps
+looked at 1,080 files as administrator and found none.
+
+**A hole in the proof script, found by that cancelled prompt and closed.** The report stage
+took the administrator results still lying on disk from the previous build and counted them
+beside the new normal-user pass (175 "passed both"), although the tests had been rebuilt
+since. It did say NOT PROVED, but only because a new test was in neither pass; with no new
+test it would have called an old administrator pass proof of the new source. A pass now
+counts only if it ran after the test program it is combined with was built; an older one is
+named as from an older build and not counted (`scripts\prove.ps1`).
 
 ## 0f. Latest run (2026-12-13, later): identity, files and network items
 
@@ -694,7 +743,7 @@ U = unit, A = agrees with Windows, F = fired on a positive case, Q = quiet on st
 | Lines for a SIEM (`--jsonl`) | yes | yes (every line read by `ConvertFrom-Json`) | 1,917 lines (real) | - | a real SIEM's ingest |
 | Environment and search path | yes | yes | secret-named variable (real) | yes | writable path folder |
 | Ways up, report layout | yes | yes | six ways (real) | yes after two fixes | named non-admin account |
-| Credentials | yes | partly | saved connections (real); tokens, keys, Group Policy, answer file, admin module (planted) | yes | readable by another user, a real domain |
+| Credentials | yes | partly; Remote Desktop files, and the hive and dump readers on files Windows wrote, by test since 2026-12-13 | saved connections and two Remote Desktop files (real); tokens, keys, Group Policy, answer file, admin module, a renamed hive copy (planted) | yes (871 files looked at, no hive copy or dump reported; a user hive named `sam.save` and another program's dump named `lsass.dmp` are not reported) | readable by another user, a real domain, a real SAM copy or LSASS dump (never made here on purpose) |
 | Lateral settings | yes | yes | name lookups, Remote Desktop (real) | yes | signing on older builds, domain |
 | Running programs | yes | partly (the five user-place programs match `Win32_Process`) | unsigned programs in user places (real) | packaged apps were called unsigned; fixed 2026-12-10, not re-run | impostor name, vanished file, packaged-app signatures |
 | SSH | yes | yes (service state, port, firewall rule) | stopped, running, a key, an unknown listener on 22 (real, with the owner's go-ahead) | yes (none installed says so) | other makers' servers, a `Match` block, keys-only setup |
@@ -718,7 +767,7 @@ U = unit, A = agrees with Windows, F = fired on a positive case, Q = quiet on st
 | Baseline (`--baseline`) | yes | - | 1 changed, 0 new (real) | yes (0 false) | a run with real changes |
 | Allowlist (`--allow`) | yes | - | 4 suppressed, 1 partial, 2 unused rules (real) | bad files stop the run (exit 3) | - |
 | Events | yes | counts agree, now by test (`event_counts_agree_with_windows`, and elevated `security_log_agrees_with_windows_as_admin`) | services, detections, Remote Desktop, audit change, short log, protection switched off, temporary exclusions (all real) | yes after one fix (re-run 2026-12-09: no "log wiped") | cleared log, new admin, failed sign-ins in bulk; and of the 2026-12-12 checks: clock change, WMI subscription, application-control block, account deleted, lockout, other group (unit only; section 0d has the table) |
-| Tests that prove themselves (`scripts\prove.ps1`, `rules_for_tests`) | - | 20 agreement tests | the first administrator pass failed one real comparison (audit policy), since fixed | 182 of 189 pass where they could fail (2026-12-13) | 6 planted tests need a throw-away machine; the drivers test was left out on request |
+| Tests that prove themselves (`scripts\prove.ps1`, `rules_for_tests`) | - | 20 agreement tests | the first administrator pass failed one real comparison (audit policy), since fixed | 191 of 198 pass where they could fail (2026-12-13); a pass from an older build is refused | 6 planted tests need a throw-away machine; the drivers test was left out on request |
 | Programs (deep scan) | yes | yes | Info (real) | yes | - |
 
 ## 5. Honing list (polish, not new checks)

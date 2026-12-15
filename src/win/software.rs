@@ -69,6 +69,7 @@ pub fn collect(errors: &mut Vec<String>) -> Facts {
         Ok(None) => {}
         Err(e) => errors.push(format!("packaged apps: {e}")),
     }
+    f.editor_extensions = editor_extensions();
     f
 }
 
@@ -84,4 +85,22 @@ mod tests {
         assert!(f.programs.iter().any(|p| p.scope.starts_with("machine")) && f.programs.iter().all(|p| !p.name.is_empty()), "{errors:?}");
         assert!(f.packages.iter().any(|p| p.path.to_lowercase().contains(r"\windows\systemapps\") && !p.outside_store), "{} packages {errors:?}", f.packages.len());
     }
+}
+
+/// Editor extensions, from the list each editor keeps in the user's own extensions folder.
+/// Another user's folder needs administrator and is skipped without it.
+pub(crate) fn editor_extensions() -> Vec<crate::software::EditorExtension> {
+    let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+    let mut out = Vec::new();
+    let Ok(users) = std::fs::read_dir(format!(r"{drive}\Users")) else { return out };
+    for user in users.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())) {
+        let name = user.file_name().to_string_lossy().into_owned();
+        for (folder, editor) in [(".vscode", "VS Code"), (".vscode-insiders", "VS Code Insiders"), (".cursor", "Cursor"), (".vscode-oss", "VSCodium"), (".windsurf", "Windsurf")] {
+            let file = user.path().join(folder).join("extensions").join("extensions.json");
+            if let Some(text) = std::fs::metadata(&file).ok().filter(|m| m.is_file() && m.len() < 16 * 1024 * 1024).and_then(|_| std::fs::read(&file).ok()) {
+                out.extend(crate::software::parse_editor_extensions(&String::from_utf8_lossy(&text), &name, editor));
+            }
+        }
+    }
+    out
 }

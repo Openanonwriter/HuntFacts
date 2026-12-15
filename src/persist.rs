@@ -43,6 +43,10 @@ pub struct Autorun {
     /// first, where somebody below administrator level can create that file.
     pub plantable_prefixes: Vec<(String, Vec<String>)>,
     pub enabled: bool,
+    /// For a scheduled task: what starts it ("at startup, on a schedule"); empty otherwise.
+    pub starts: String,
+    /// For a scheduled task: the account's password is stored on this machine for it.
+    pub stored_password: bool,
     /// For a service: "running", "stopped", ...
     pub state: &'static str,
 }
@@ -95,6 +99,8 @@ pub struct Facts {
     /// no way up for a normal user: it lets something running as that administrator skip the
     /// elevation prompt, and the finding is rated one step lower.
     pub admins: Vec<String>,
+    /// The accounts named in `--privileged-list`; empty when none was given.
+    pub privileged: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -368,6 +374,30 @@ pub fn names_a_program(command: &str) -> bool {
     !program.is_empty() && !program.starts_with('/') && (program.contains('\\') || c.starts_with('"') || c.starts_with('%') || PROGRAM_ENDINGS.iter().any(|e| lower.ends_with(e)) || matches!(lower.as_str(), "rundll32" | "regsvr32" | "cmd" | "powershell" | "pwsh" | "wscript" | "cscript" | "mshta" | "msiexec"))
 }
 
+/// A path written as a `file:///C:/x/y` address, as a path; anything else as it is.
+pub fn file_url(s: &str) -> String {
+    let t = s.trim();
+    match t.get(..8).filter(|p| p.eq_ignore_ascii_case("file:///")) {
+        Some(_) => t[8..].replace('/', "\\").replace("%20", " "),
+        None => t.to_string(),
+    }
+}
+
+/// Office's `LoadBehavior` for an add-in: bit 2 set means it is loaded when the program starts.
+pub fn addin_loads_at_start(load: Option<u32>) -> bool {
+    load.is_some_and(|l| l & 2 != 0)
+}
+
+/// The same value in words, for the record.
+pub fn addin_load_words(load: Option<u32>) -> &'static str {
+    match load {
+        Some(l) if l & 2 != 0 => "loads when the Office program starts",
+        Some(l) if l & (8 | 16) != 0 => "loads when it is asked for",
+        Some(_) => "switched off",
+        None => "no load setting",
+    }
+}
+
 /// The libraries Windows loads into its own services or tools because a registry value names
 /// them: (kind, finding id, technique).
 pub const SYSTEM_LIBRARIES: &[(&str, &str, &str)] = &[
@@ -492,6 +522,13 @@ pub struct Task {
     pub author: String,
     pub enabled: bool,
     pub hidden: bool,
+    /// What starts it, in words: "at startup", "at sign-in", "on a schedule", ...
+    pub triggers: Vec<&'static str>,
+    /// How the task signs in as its account, as the file says: `Password` means the account's
+    /// password is stored on this machine for it.
+    pub logon_type: String,
+    /// Runs with the account's full rights where it has them.
+    pub highest: bool,
 }
 
 fn unescape(s: &str) -> String {
@@ -520,6 +557,15 @@ pub fn parse_task(xml: &str) -> Task {
     let settings = element(xml, "Settings", 0).map(|(s, _)| s).unwrap_or("");
     t.enabled = element(settings, "Enabled", 0).is_none_or(|(s, _)| s.trim().eq_ignore_ascii_case("true"));
     t.hidden = element(settings, "Hidden", 0).is_some_and(|(s, _)| s.trim().eq_ignore_ascii_case("true"));
+    t.logon_type = element(principals, "LogonType", 0).map(|(s, _)| s.trim().to_string()).unwrap_or_default();
+    t.highest = element(principals, "RunLevel", 0).is_some_and(|(s, _)| s.trim().eq_ignore_ascii_case("HighestAvailable"));
+    // Each kind of trigger once, in the order Windows writes them.
+    let triggers = element(xml, "Triggers", 0).map(|(s, _)| s).unwrap_or("");
+    for (tag, words) in [("<BootTrigger", "at startup"), ("<LogonTrigger", "at sign-in"), ("<CalendarTrigger", "on a schedule"), ("<TimeTrigger", "at a set time"), ("<IdleTrigger", "when the machine is idle"), ("<EventTrigger", "when an event is logged"), ("<RegistrationTrigger", "when the task is created or changed"), ("<SessionStateChangeTrigger", "on a change of session (lock or unlock or connect)"), ("<WnfStateChangeTrigger", "on a system state change")] {
+        if triggers.contains(tag) {
+            t.triggers.push(words);
+        }
+    }
     let actions = xml.find("<Actions").map(|i| &xml[i..]).unwrap_or("");
     let mut at = 0;
     while let Some((exec, next)) = element(actions, "Exec", at) {
@@ -627,6 +673,34 @@ pub fn judge(f: &Facts) -> Vec<Finding> {
             shared: "",
         });
     }
+    // Office: add-ins that are not Microsoft's and load with the program, and files in the
+    // folders Word and Excel open at every start.
+    let addins: Vec<String> = live.iter().filter(|a| a.kind == "office add-in" && a.exists != Some(false) && !a.signer.as_deref().is_some_and(|s| s.starts_with("Microsoft ")) ).map(|a| format!("{} [{}]: {} ({})", a.name, a.scope, if a.target.is_empty() { "(no file named)" } else { &a.target }, match (a.signature, a.signer.as_deref()) { ("embedded" | "catalog", Some(s)) => format!("signed by {s}"), (s, _) => s.to_string() })).collect();
+    if !addins.is_empty() {
+        out.push(finding(
+            "HF-PERS-OFFICE-ADDIN",
+            Severity::Info,
+            "Office add-in(s) from other makers load when an Office program starts",
+            joined(addins, 15),
+            "An add-in is a library the Office program loads into itself every time it starts, with the user's rights and with everything the program can reach: mail, documents, the address book. Conferencing, PDF and document-management products install them; it is also a quiet way to keep code running in a program that is always open. An unsigned one is also listed among the unsigned programs that start by themselves.",
+            "Check each against the software that should be on this machine; remove the rest (File > Options > Add-ins in the Office program, or the registry key named in the AUTORUN line).",
+            "T1137.006",
+            "",
+        ));
+    }
+    let startup: Vec<String> = f.autoruns.iter().filter(|a| a.kind == "office startup file").map(|a| format!("{} in {} [{}]", a.name, a.location, a.scope)).collect();
+    if !startup.is_empty() {
+        out.push(finding(
+            "HF-PERS-OFFICE-STARTUP-FILE",
+            Severity::Medium,
+            "File(s) in the folders Word or Excel open at every start",
+            joined(startup, 15),
+            "Word loads every template and add-in in its STARTUP folder, and Excel opens every workbook and add-in in XLSTART, each time the program starts and without asking. Macros in them run with the user's rights. The folders are empty on nearly every machine; a file there is either a deliberate company template or somebody keeping code running.",
+            "Open the folder and look at each file (with macros disabled). Remove what nobody put there on purpose.",
+            "T1137",
+            "",
+        ));
+    }
     let scripts: Vec<String> = f.autoruns.iter().filter(|a| a.kind == "logon script").map(show).collect();
     if !scripts.is_empty() {
         out.push(finding(
@@ -663,6 +737,23 @@ pub fn judge(f: &Facts) -> Vec<Finding> {
             "A WMI event consumer runs as SYSTEM, has no file in any startup place and no entry on any list a user looks at. A few management products use it; so does malware that wants to survive cleanup.",
             "Identify the product behind it or remove it (the __EventFilter, the consumer and their __FilterToConsumerBinding in root\\subscription).",
             "T1546.003",
+            "",
+        ));
+    }
+    // A task that signs in with a stored password: the password is on this machine.
+    let stored: Vec<(bool, String)> = f.autoruns.iter().filter(|a| a.kind == "scheduled task" && a.stored_password).map(|a| (crate::identity::listed(&f.privileged, a.account.rsplit_once('\\').map_or("", |x| x.0), a.account.rsplit('\\').next().unwrap_or(&a.account), None) || f.privileged.iter().any(|p| p.eq_ignore_ascii_case(&a.account)), format!("{} runs as {}{}", a.name, if a.account.is_empty() { "(account not named)" } else { &a.account }, if a.enabled { "" } else { " (the task is switched off; the password is still stored)" }))).collect();
+    if !stored.is_empty() {
+        let mut items: Vec<String> = stored.iter().map(|s| if s.0 { format!("{} [on your privileged list]", s.1) } else { s.1.clone() }).collect();
+        items.sort();
+        items.dedup();
+        out.push(finding(
+            "HF-PERS-TASK-STORED-PASSWORD",
+            if stored.iter().any(|s| s.0) { Severity::High } else { Severity::Low },
+            "Scheduled task(s) run with an account's stored password",
+            joined(items, 15),
+            "For a task set to run whether the user is signed in or not, Windows keeps the account's password on this machine so it can sign in by itself. An administrator of this machine, or an intruder who becomes one, can read that password back and use the account anywhere it is valid.",
+            "Run the task as SYSTEM, a service account limited to this machine, or a group managed service account; or change it to run only when the user is signed in. Then change the account's password.",
+            "T1053.005",
             "",
         ));
     }
@@ -928,6 +1019,17 @@ mod tests {
         assert_eq!(t.actions, [(r#""C:\Program Files\V\up.exe""#.to_string(), r#"/silent & /a "b""#.to_string()), ("powershell.exe".to_string(), String::new())]);
         assert_eq!((t.user.as_str(), t.author.as_str(), t.enabled, t.hidden, t.com_actions), ("S-1-5-18", r"PC\ann", false, true, 1));
         // A file with nothing in it that is looked for: an enabled task with no actions, not a panic.
+        assert_eq!((t.triggers.as_slice(), t.logon_type.as_str(), t.highest), (&["at sign-in"][..], "", true));
+        // A task that runs whether its user is signed in or not: the file says the password is stored.
+        let stored = parse_task("<Task><Triggers><BootTrigger><Enabled>true</Enabled></BootTrigger><CalendarTrigger><ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay></CalendarTrigger><EventTrigger><Subscription>x</Subscription></EventTrigger></Triggers><Principals><Principal id=\"Author\"><UserId>CORP\\svc-backup</UserId><LogonType>Password</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals><Actions><Exec><Command>C:\\Tools\\b.exe</Command></Exec></Actions></Task>");
+        assert_eq!((stored.triggers.as_slice(), stored.logon_type.as_str(), stored.highest, stored.user.as_str()), (&["at startup", "on a schedule", "when an event is logged"][..], "Password", false, r"CORP\svc-backup"));
+        let task = |name: &str, account: &str, stored_password: bool, enabled: bool| Autorun { kind: "scheduled task", name: name.into(), scope: "machine".into(), account: account.into(), command: r"C:\Tools\b.exe".into(), target: r"C:\Tools\b.exe".into(), exists: Some(true), signature: "embedded", signer: Some("Vendor Inc".into()), enabled, stored_password, ..Default::default() };
+        let with = Facts { autoruns: vec![task(r"\Backup", r"CORP\svc-backup", true, true), task(r"\Old", r"PC\ann", true, false), task(r"\Own", "S-1-5-18", false, true)], ..Default::default() };
+        let found = judge(&with);
+        assert_eq!(found.iter().map(|x| (x.id, x.severity, x.evidence.as_str())).collect::<Vec<_>>(), [("HF-PERS-TASK-STORED-PASSWORD", Severity::Low, r"\Backup runs as CORP\svc-backup | \Old runs as PC\ann (the task is switched off; the password is still stored)")]);
+        // The same task, the account on the defender's privileged list: High, and said.
+        let listed = judge(&Facts { privileged: vec![r"corp\SVC-backup".into()], ..with });
+        assert_eq!((listed[0].severity, listed[0].evidence.contains(r"\Backup runs as CORP\svc-backup [on your privileged list]")), (Severity::High, true));
         assert_eq!(parse_task("<Task></Task>"), Task { enabled: true, ..Default::default() });
         assert_eq!(parse_task("<Principals><Principal><GroupId>S-1-5-32-545</GroupId></Principal></Principals>").user, "S-1-5-32-545");
     }
@@ -1188,5 +1290,30 @@ mod tests {
         for cut in 0..whole.len() {
             let _ = parse_shortcut(&whole[..cut]);
         }
+    }
+
+    #[test]
+    fn office_addins_and_startup_files() {
+        assert_eq!([file_url("file:///C:/Program Files/V/addin.dll"), file_url("FILE:///D:/a%20b/x.vsto"), file_url(r"C:\x\y.dll"), file_url("")], [r"C:\Program Files\V\addin.dll".to_string(), r"D:\a b\x.vsto".into(), r"C:\x\y.dll".into(), String::new()]);
+        // LoadBehavior as seen on a real PC: 2 and 3 load with the program, 8, 9 and 16 when asked for, 0 and 1 not.
+        assert_eq!([Some(2), Some(3), Some(9), Some(16), Some(0), Some(1), None].map(addin_loads_at_start), [true, true, false, false, false, false, false]);
+        assert_eq!([Some(3), Some(9), Some(0), None].map(addin_load_words), ["loads when the Office program starts", "loads when it is asked for", "switched off", "no load setting"]);
+        let addin = |name: &str, target: &str, signature: &'static str, signer: Option<&str>, enabled: bool| Autorun { kind: "office add-in", name: name.into(), scope: "machine".into(), command: target.into(), target: target.into(), exists: Some(true), signature, signer: signer.map(str::to_string), enabled, ..Default::default() };
+        // Office's own, one that loads only when asked for, and a leftover that names no library: nothing said.
+        let own = Facts { autoruns: vec![addin("Outlook: OneNote notes", r"C:\Program Files\Microsoft Office\root\Office16\ONBttnOL.dll", "embedded", Some("Microsoft Corporation"), true), addin("Word: Other", r"C:\Program Files\V\w.dll", "embedded", Some("Vendor Inc"), false), Autorun { command: String::new(), target: String::new(), exists: None, ..addin("Outlook: Gone", "", "not checked", None, false) }], ..Default::default() };
+        assert!(judge(&own).is_empty(), "{:?}", judge(&own).iter().map(|x| x.id).collect::<Vec<_>>());
+        // Another maker's, loading at start: listed. An unsigned one is also among the unsigned programs.
+        let other = Facts {
+            autoruns: vec![
+                addin("Outlook: Meetings (Vendor.Addin)", r"C:\Program Files\V\m.dll", "embedded", Some("Vendor Inc"), true),
+                addin("Excel: Helper", r"C:\Users\ann\AppData\Local\h\h.dll", "unsigned", None, true),
+                Autorun { kind: "office startup file", name: "Word: normal2.dotm".into(), location: r"C:\Users\ann\AppData\Roaming\Microsoft\Word\STARTUP".into(), scope: "user folder ann".into(), exists: Some(true), signature: "not checked", enabled: true, ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        let got = judge(&other);
+        assert_eq!(got.iter().map(|x| (x.id, x.severity, x.attack)).collect::<Vec<_>>(), [("HF-PERS-OFFICE-ADDIN", Severity::Info, "T1137.006"), ("HF-PERS-OFFICE-STARTUP-FILE", Severity::Medium, "T1137"), ("HF-PERS-UNSIGNED", Severity::Medium, "T1547.001")]);
+        assert_eq!(got[0].evidence, r"Excel: Helper [machine]: C:\Users\ann\AppData\Local\h\h.dll (unsigned) | Outlook: Meetings (Vendor.Addin) [machine]: C:\Program Files\V\m.dll (signed by Vendor Inc)");
+        assert_eq!(got[1].evidence, r"Word: normal2.dotm in C:\Users\ann\AppData\Roaming\Microsoft\Word\STARTUP [user folder ann]");
     }
 }

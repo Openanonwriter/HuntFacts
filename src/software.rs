@@ -41,6 +41,41 @@ pub struct Facts {
     /// Entries in the uninstall lists that have no display name (parts of other installs).
     pub unnamed: u32,
     pub packages: Vec<Package>,
+    /// Extensions of code editors (VS Code and the editors built on it), per user.
+    pub editor_extensions: Vec<EditorExtension>,
+}
+
+/// An extension installed in a code editor. It runs with the user's rights whenever the editor
+/// is open and can read everything the user opens in it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EditorExtension {
+    /// The profile folder's name.
+    pub user: String,
+    /// "VS Code", "VS Code Insiders", "Cursor", "VSCodium", "Windsurf"
+    pub editor: &'static str,
+    /// publisher.name
+    pub id: String,
+    pub version: String,
+    pub publisher: String,
+    /// "gallery" for the editor's marketplace, "vsix" for a file somebody installed by hand;
+    /// empty when the editor's list does not say.
+    pub source: String,
+}
+
+/// The extensions an editor lists in its own `extensions.json` (the file VS Code keeps in the
+/// user's extensions folder). Entries the editor ships itself are left out.
+pub fn parse_editor_extensions(text: &str, user: &str, editor: &'static str) -> Vec<EditorExtension> {
+    let Ok(doc) = crate::json::Json::parse(text) else { return Vec::new() };
+    let s = |v: Option<&crate::json::Json>| v.and_then(crate::json::Json::as_str).unwrap_or("").to_string();
+    let mut out: Vec<EditorExtension> = doc
+        .as_arr()
+        .iter()
+        .filter(|e| !matches!(e.get("metadata").and_then(|m| m.get("isBuiltin")), Some(crate::json::Json::Bool(true))))
+        .map(|e| EditorExtension { user: user.to_string(), editor, id: s(e.get("identifier").and_then(|i| i.get("id"))), version: s(e.get("version")), publisher: s(e.get("metadata").and_then(|m| m.get("publisherDisplayName"))), source: s(e.get("metadata").and_then(|m| m.get("source"))) })
+        .filter(|e| !e.id.is_empty())
+        .collect();
+    out.sort_by(|a, b| a.id.to_lowercase().cmp(&b.id.to_lowercase()));
+    out
 }
 
 /// Remote access and remote management software, by a word in the program's name.
@@ -187,6 +222,31 @@ pub fn judge(f: &Facts) -> Vec<Finding> {
             "",
         ));
     }
+    // Editor extensions: every one runs as the user; one installed from a file came from nowhere the editor checks.
+    let by_hand: Vec<String> = f.editor_extensions.iter().filter(|e| e.source.eq_ignore_ascii_case("vsix")).map(|e| format!("{} {} in {} [{}]", e.id, e.version, e.editor, e.user)).collect();
+    if !by_hand.is_empty() {
+        out.push(finding(
+            "HF-SW-EDITOR-EXTENSION-FROM-FILE",
+            Severity::Low,
+            "Editor extension(s) installed from a file, not from the editor's marketplace",
+            listed(by_hand, 20),
+            "An extension runs inside the editor with the user's rights: it sees every file opened, the terminal, and any sign-in the editor holds for source hosting or the cloud. One installed from a file was never looked at by the marketplace and is not updated by it. Developers install their own builds this way; so does somebody who wants code to run in a developer's editor.",
+            "Ask the user where each came from. Remove what nobody can account for (the editor's Extensions view, or the folder under .vscode\\extensions).",
+            "T1176.002",
+        ));
+    }
+    if !f.editor_extensions.is_empty() {
+        let all: Vec<String> = f.editor_extensions.iter().map(|e| format!("{} {}{} in {} [{}]", e.id, e.version, if e.publisher.is_empty() { String::new() } else { format!(" by {}", e.publisher) }, e.editor, e.user)).collect();
+        out.push(finding(
+            "HF-SW-EDITOR-EXTENSIONS",
+            Severity::Info,
+            "Code editor extensions installed",
+            listed(all, 40),
+            "Each of these runs with the user's rights whenever the editor is open. On a developer's or administrator's machine that is code with access to source, keys and cloud sign-ins, installed with one click and updated by its publisher.",
+            "Nothing to fix by itself. Keep the list short and to publishers you know.",
+            "T1176.002",
+        ));
+    }
     let sideloaded: Vec<String> = f.packages.iter().filter(|p| p.outside_store).map(|p| format!("{} in {}", p.full_name, p.path)).collect();
     if !sideloaded.is_empty() {
         out.push(finding(
@@ -227,6 +287,7 @@ mod tests {
         let f = Facts {
             programs: vec![prog("7-Zip 24.08 (x64)", "machine", r"C:\Program Files\7-Zip\"), prog("Notepad++", "machine (32-bit)", ""), prog("Some Game", "user S-1-5-21-1-2-3-1001", r"C:\Users\ann\AppData\Local\Game")],
             packages: vec![Package { full_name: "Microsoft.WindowsCalculator_11.2405.2.0_x64__8wekyb3d8bbwe".into(), path: r"C:\Program Files\WindowsApps\Microsoft.WindowsCalculator_11.2405.2.0_x64__8wekyb3d8bbwe".into(), outside_store: false }],
+            editor_extensions: vec![],
             unnamed: 40,
         };
         assert_eq!(judge(&f).len(), 0);
@@ -251,6 +312,7 @@ mod tests {
         let f = Facts {
             programs: vec![open, root, mine, any, nmap, prog("TightVNC", "machine", ""), gone],
             packages: vec![Package { full_name: "Dev.App_1.0.0.0_x64__abc".into(), path: r"C:\Users\ann\source\App\bin".into(), outside_store: true }],
+            editor_extensions: vec![],
             unnamed: 0,
         };
         let got: Vec<_> = judge(&f).into_iter().map(|x| (x.id, x.severity, x.evidence)).collect();
@@ -276,5 +338,24 @@ mod tests {
         assert!(in_store_folders(r"C:\Windows\SystemApps\X") && in_store_folders(r"D:\Program Files\WindowsApps\Y") && !in_store_folders(r"C:\Program Files\Other\Z") && !in_store_folders(""));
         assert!(own_folder(r"C:\Vendor") && own_folder(r"C:\Program Files\X") && !own_folder(r"C:\") && !own_folder(r"C:\Program Files (x86)\") && !own_folder(r"C:\Users"));
         assert_eq!(listed((0..20).map(|i| format!("p{i:02}")).collect(), 2), "p00; p01; and 18 more (see the PROGRAM lines)");
+    }
+
+    #[test]
+    fn editor_extensions() {
+        // The editor's own list, as VS Code writes it (seen on a real PC), cut to what is read.
+        let text = r#"[{"identifier":{"id":"rust-lang.rust-analyzer","uuid":"x"},"version":"0.3.3113","location":{"$mid":1,"path":"/c:/Users/ann/.vscode/extensions/rust-lang.rust-analyzer-0.3.3113-win32-x64","scheme":"file"},"relativeLocation":"rust-lang.rust-analyzer-0.3.3113-win32-x64","metadata":{"isApplicationScoped":false,"isMachineScoped":false,"isBuiltin":false,"installedTimestamp":1794502698238,"pinned":false,"source":"gallery","id":"x","publisherId":"y","publisherDisplayName":"The Rust Programming Language ","targetPlatform":"win32-x64","updated":true}},
+{"identifier":{"id":"someone.helper"},"version":"1.0.0","metadata":{"isBuiltin":false,"source":"vsix","publisherDisplayName":""}},
+{"identifier":{"id":"vscode.git"},"version":"1.0.0","metadata":{"isBuiltin":true,"source":"gallery"}},
+{"version":"9.9.9"}]"#;
+        let got = parse_editor_extensions(text, "ann", "VS Code");
+        assert_eq!(got.iter().map(|e| (e.id.as_str(), e.version.as_str(), e.source.as_str(), e.publisher.trim())).collect::<Vec<_>>(), [("rust-lang.rust-analyzer", "0.3.3113", "gallery", "The Rust Programming Language"), ("someone.helper", "1.0.0", "vsix", "")]);
+        assert_eq!((parse_editor_extensions("not json", "ann", "VS Code"), parse_editor_extensions("{}", "ann", "VS Code"), parse_editor_extensions("[]", "ann", "VS Code")), (vec![], vec![], vec![]));
+        let found = judge(&Facts { editor_extensions: got.clone(), ..Default::default() });
+        assert_eq!(found.iter().map(|x| (x.id, x.severity, x.attack, x.evidence.as_str())).collect::<Vec<_>>(), [
+            ("HF-SW-EDITOR-EXTENSION-FROM-FILE", Severity::Low, "T1176.002", "someone.helper 1.0.0 in VS Code [ann]"),
+            ("HF-SW-EDITOR-EXTENSIONS", Severity::Info, "T1176.002", "rust-lang.rust-analyzer 0.3.3113 by The Rust Programming Language  in VS Code [ann]; someone.helper 1.0.0 in VS Code [ann]"),
+        ]);
+        // All from the marketplace: listed, nothing pointed out.
+        assert_eq!(judge(&Facts { editor_extensions: got[..1].to_vec(), ..Default::default() }).iter().map(|x| x.id).collect::<Vec<_>>(), ["HF-SW-EDITOR-EXTENSIONS"]);
     }
 }

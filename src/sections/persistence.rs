@@ -23,6 +23,10 @@ pub fn records(f: &Facts) -> Vec<Record> {
             ("time_providers", count("time provider")),
             ("netsh_helpers", count("netsh helper")),
             ("logon_scripts", count("logon script")),
+            ("office_addins", count("office add-in")),
+            ("office_addins_loading_at_start", Json::Int(f.autoruns.iter().filter(|a| a.kind == "office add-in" && a.enabled).count() as i64)),
+            ("office_startup_files", count("office startup file")),
+            ("tasks_with_a_stored_password", Json::Int(f.autoruns.iter().filter(|a| a.stored_password).count() as i64)),
             ("switched_off_in_the_startup_list", Json::Int(f.autoruns.iter().filter(|a| !a.enabled && matches!(a.kind, "run key" | "startup folder")).count() as i64)),
             ("hooks_not_as_shipped", Json::Int(f.hooks.iter().filter(|h| h.odd).count() as i64)),
             ("ran_out_of_time", Json::Bool(f.out_of_time)),
@@ -44,7 +48,7 @@ pub fn records(f: &Facts) -> Vec<Record> {
         let reasons = suspicious(&a.command);
         let windows = windows_signed(a.signature, a.signer.as_deref());
         // Services, tasks and system libraries that are Windows' own, in order and unremarkable, are only counted.
-        let plain = (matches!(a.kind, "service" | "scheduled task" | "active setup") || crate::persist::SYSTEM_LIBRARIES.iter().any(|l| l.0 == a.kind)) && windows && reasons.is_empty() && a.writers.is_empty() && a.entry_writers.is_empty() && a.folder_writers.is_empty() && a.plantable_prefixes.is_empty();
+        let plain = (matches!(a.kind, "service" | "scheduled task" | "active setup") || (a.kind == "office add-in" && a.signer.as_deref().is_some_and(|s| s.starts_with("Microsoft "))) || crate::persist::SYSTEM_LIBRARIES.iter().any(|l| l.0 == a.kind)) && windows && reasons.is_empty() && a.writers.is_empty() && a.entry_writers.is_empty() && a.folder_writers.is_empty() && a.plantable_prefixes.is_empty();
         if plain {
             continue;
         }
@@ -56,6 +60,8 @@ pub fn records(f: &Facts) -> Vec<Record> {
                 ("scope", Json::s(a.scope.clone())),
                 ("account", Json::s(a.account.clone())),
                 ("enabled", Json::Bool(a.enabled)),
+                ("starts", Json::s(a.starts.clone())),
+                ("stored_password", Json::Bool(a.stored_password)),
                 ("state", Json::s(a.state)),
                 ("command", Json::s(a.command.clone())),
                 ("target", Json::s(a.target.clone())),
@@ -81,6 +87,7 @@ pub fn run(ctx: &Ctx, out: &mut Out) {
         let admins = crate::win::ident::escalation_context();
         facts.nobody = admins.empty_groups.clone();
         facts.admins = admins.admins.clone();
+        facts.privileged = ctx.privileged.to_vec();
         out.records.extend(crate::persist::escalations(&facts).iter().map(|s| crate::escalate::record(s, &admins)));
         out.findings = crate::persist::judge(&facts);
         out.out_of_time = facts.out_of_time;
@@ -116,9 +123,9 @@ mod tests {
         let f = Facts { autoruns: vec![own, other], hooks: vec![Hook { what: "Winlogon Shell", location: r"HKLM\x".into(), value: "explorer.exe".into(), normal: "explorer.exe", odd: false }], out_of_time: false, ..Default::default() };
         let t: Vec<String> = records(&f).iter().map(|r| format!("{} {}", r.kind, r.fields.iter().map(|(k, v)| format!("{k}={}", v.text())).collect::<Vec<_>>().join(" "))).collect();
         assert_eq!(t, [
-            "PERSISTENCE services=1 run_key_entries=1 startup_folder_files=0 task_actions=0 wmi_subscriptions=0 active_setup_entries=0 print_monitors_and_processors=0 time_providers=0 netsh_helpers=0 logon_scripts=0 switched_off_in_the_startup_list=0 hooks_not_as_shipped=0 ran_out_of_time=no",
+            "PERSISTENCE services=1 run_key_entries=1 startup_folder_files=0 task_actions=0 wmi_subscriptions=0 active_setup_entries=0 print_monitors_and_processors=0 time_providers=0 netsh_helpers=0 logon_scripts=0 office_addins=0 office_addins_loading_at_start=0 office_startup_files=0 tasks_with_a_stored_password=0 switched_off_in_the_startup_list=0 hooks_not_as_shipped=0 ran_out_of_time=no",
             r"HOOK what=Winlogon Shell value=explorer.exe normal=explorer.exe as_shipped=yes where=HKLM\x",
-            r"AUTORUN kind=run key name=Updater scope=machine account= enabled=yes state= command=powershell -enc AAAA target=C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe exists=yes signature=catalog signer=Microsoft Windows writable_by= folder_writable_by= settings_changeable_by= note=PowerShell given its commands in encoded form where=HKLM\Software\Microsoft\Windows\CurrentVersion\Run",
+            r"AUTORUN kind=run key name=Updater scope=machine account= enabled=yes starts= stored_password=no state= command=powershell -enc AAAA target=C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe exists=yes signature=catalog signer=Microsoft Windows writable_by= folder_writable_by= settings_changeable_by= note=PowerShell given its commands in encoded form where=HKLM\Software\Microsoft\Windows\CurrentVersion\Run",
         ]);
     }
 }
