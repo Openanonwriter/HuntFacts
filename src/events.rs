@@ -1009,7 +1009,7 @@ mod tests {
         assert_eq!((c.id, c.get("SubjectUserName"), c.get("SubjectDomainName")), (1102, "ann", "PC"));
         assert!(parse("System", "<Event><System></System></Event>").is_none());
         assert!(public_address("8.8.8.8") && public_address("::ffff:203.0.113.9") && public_address("2001:db8::1"));
-        assert!(!public_address("192.168.1.5") && !public_address("10.0.0.1") && !public_address("172.20.1.1") && !public_address("127.0.0.1") && !public_address("-") && !public_address("fe80::1") && !public_address("100.101.1.1"));
+        assert!(!public_address("192.168.1.5") && !public_address("10.1.2.3") && !public_address("172.20.1.1") && !public_address("127.0.0.1") && !public_address("-") && !public_address("fe80::1") && !public_address("100.101.1.1"));
         assert!(odd_service_path(r"C:\Users\ann\AppData\Local\Temp\x.sys") && odd_service_path(r"%COMSPEC% /c echo x > \\.\pipe\y") && !odd_service_path(r"C:\Program Files\Vendor\svc.exe") && !odd_service_path(r"C:\ProgramData\Microsoft\Windows Defender\Definition Updates\{x}\MpKslDrv.sys"));
     }
 

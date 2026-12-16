@@ -4,7 +4,7 @@ Kept current after every batch. "Run on a real PC" means the owner's test PC (Wi
 build 26300, workgroup, Microsoft account), through rcalink, elevated and not. README.md has
 what each run was compared with; PLAN.md has the design.
 
-Last updated: 2026-12-13, third batch (section 0g: copies of the password hives and sign-in process dumps, saved Remote Desktop files, Office add-ins, task triggers and stored passwords, editor extensions). Before that: 2026-12-13, later (section 0f: `--privileged-list`, open connections, SSH targets, sign-in protocol settings, drive roots, deleted folders, shadow copies, `--ads full`). Before that: 2026-12-13 (section 0e: startup shortcuts read, the startup list's switch, Active Setup, print monitors, time providers, netsh helpers, saved Wi-Fi networks, two Remote Desktop switches, `--jsonl`; 181 tests, 174 proved). Before that: 2026-12-12, later the same day (section 0d: every test now has to prove its pass, as a normal user and as administrator, with `scripts\prove.ps1`; 20 agreement-with-Windows tests; fourteen event-log checks built and run elevated). Before that: 2026-12-12 (section 0c: the firewall default read backwards, the score, the pipe check and seven other corrections; timeline, `--ioc`, ATT&CK map and a new joined finding built and run on this machine). Before that: 2026-12-10 (WinRM listeners/TrustedHosts/CredSSP, chat-app download folders). The installed build is the newest one; its hash is in `dist/SHA256SUMS`.
+Last updated: 2026-12-15 (section 0h: a secret in a service's command line was being written out, fixed; Winsock providers, shell extensions, the fleet comparison). Before that: 2026-12-13, third batch (section 0g: copies of the password hives and sign-in process dumps, saved Remote Desktop files, Office add-ins, task triggers and stored passwords, editor extensions). Before that: 2026-12-13, later (section 0f: `--privileged-list`, open connections, SSH targets, sign-in protocol settings, drive roots, deleted folders, shadow copies, `--ads full`). Before that: 2026-12-13 (section 0e: startup shortcuts read, the startup list's switch, Active Setup, print monitors, time providers, netsh helpers, saved Wi-Fi networks, two Remote Desktop switches, `--jsonl`; 181 tests, 174 proved). Before that: 2026-12-12, later the same day (section 0d: every test now has to prove its pass, as a normal user and as administrator, with `scripts\prove.ps1`; 20 agreement-with-Windows tests; fourteen event-log checks built and run elevated). Before that: 2026-12-12 (section 0c: the firewall default read backwards, the score, the pipe check and seven other corrections; timeline, `--ioc`, ATT&CK map and a new joined finding built and run on this machine). Before that: 2026-12-10 (WinRM listeners/TrustedHosts/CredSSP, chat-app download folders). The installed build is the newest one; its hash is in `dist/SHA256SUMS`.
 
 **History replaced 2026-12-13.** The repository was put back as one commit so that no detail of
 the test PC stays in older versions of these notes. A commit hash named below (and in
@@ -31,6 +31,56 @@ with no bytes to recognise them by, caught because the count was predicted first
 a task file as a way up, an installer's files as downloads, a signed misnamed file missed, a
 card reader's event 104 read as "log wiped", and firewall rules for one service read as
 opening others. Each is now a unit test.
+
+## 0h. Latest run (2026-12-15): a secret in a command line, Winsock providers, shell extensions, the fleet comparison
+
+Drivers left out of the runs (the standing instruction). Nothing on the PC was changed.
+
+**A promise the tool was breaking, found on real data and fixed.** The tool says it never
+writes the value of a secret. On this PC a remote-management agent installed on 2026-12-13
+runs as a service whose stored command line carries its key (`--key VALUE`), and HuntFacts
+copied that line whole into the `AUTORUN` record, the JSON, the text file and the SIEM lines.
+It was noticed while reading the fleet comparison's output. Now `model::command_without_secrets`
+takes the value of a secret-named option out of every stored command line (services, tasks,
+Run keys, shortcuts, Active Setup, WMI consumers, the hooks) and out of every event value, after
+what the line starts has been worked out and before anything is judged or written; the report
+shows `<secret-of-N-characters-not-written>` in its place. Covered: `--key VALUE`,
+`--key=VALUE`, `/key:VALUE`, `KEY=VALUE`, and the password in `scheme://user:password@host`.
+NOT covered, and it cannot be: a secret passed with no telling name before it.
+Checked on this PC without ever showing the value: the key (24 characters, read from the
+service's registry entry by the check itself) occurs 0 times in the two report files, the
+screen report, the tab-separated lines and the SIEM lines of the new build. Five scratch files
+of earlier runs that held it were deleted. A test on the real machine
+(`nothing_written_holds_a_secret_from_a_command_line`) requires that no value a run of the
+persistence, events and software sections would write changes when the function is applied
+again.
+The reports of runs made on this PC between 2026-12-13 and this fix hold that key. So do
+administrator-only report files of elevated runs from that time in the session's scratch
+folder, which the owner has to remove.
+
+**Built**
+
+| What | Seen on this PC | Compared with Windows |
+|---|---|---|
+| Winsock providers (`HF-PERS-WINSOCK-PROVIDER`) | FIRED (real): one maker's name-lookup provider in both catalogs, signed by its maker, so Low. It is the same library the events section shows Windows refusing to load into protected processes several hundred times. 14 provider libraries in all; Windows' own counted | yes: protocol providers' libraries and their count equal `netsh winsock show catalog`; name-lookup providers agree in number, in how many are active, and in description where the provider carries its own (`winsock_providers_agree_with_windows`) |
+| Shell extensions (`HF-PERS-SHELL-EXTENSION`) | FIRED (real): 11 libraries, one from another maker (a graphics driver's right-click menu), listed as Info | yes: the same libraries as a second reading of the icon-overlay and right-click-menu keys (`shell_extensions_agree_with_windows`) |
+| Fleet comparison (`fleet PATH...`, `src/fleet.rs`) | RAN on real reports of this one PC: its newest report beside three copies of a three-day-older one under other machine names. It named what was really new in three days (a remote-management agent's service, program and listening port; a game) and what only the newer build reads, and said the reports came from two builds | unit tests on made-up fleets of four; NOT seen on reports of different real machines |
+| Remote-management software told by its maker where its name is an everyday word | FIRED (real): the agent above is now in `HF-SW-REMOTE-ACCESS` | unit |
+
+**The proof, on the final source** (`scripts\prove.ps1 -SkipDrivers`, 2026-12-15): 207 tests.
+192 passed as a normal user AND as administrator, 1 as a normal user only, 7 as administrator
+only, 0 failed. Not proved in this run, and said so by the script: the drivers test (left out
+on request) and the 6 `planted_` tests. Nine tests are new. The first try at the
+administrator pass did not run (the UAC prompt was cancelled) and the script refused the
+administrator results of the build before; it was run again and both passes are of one build.
+After that an example address in three unit tests was changed, so the whole proof was run once
+more on that source (2026-12-16 02:19Z): the same numbers, 0 failed.
+
+**What real data changed in the fleet comparison.** Comparing two runs of the same PC showed
+21 "rare" listening ports that were only port numbers Windows hands out at random, and paths
+that differed only by a version number in an app package's folder name; both are now taken out
+of what is compared. A short machine name (one letter in a test) was being replaced inside
+other words and in drive letters; it is replaced only as a word of its own.
 
 ## 0g. Latest run (2026-12-13, third batch): credential copies, Office add-ins, tasks, editor extensions
 
@@ -717,9 +767,9 @@ after):
 6. **Escalation gaps:** DLLs a service asks for that are missing from a writable search path,
    named pipes, token privileges of service accounts.
 7. **Identity gaps:** `--ad` (domain users and privileged groups), Entra join details.
-8. **Phase 9 and 10:** ~~score, baseline, allowlist~~ (built 2026-12-10; score redone and allowlist tightened 2026-12-12, run), ~~timeline, ATT&CK map~~ (2026-12-12), ~~a line-per-record export for a SIEM~~ (`--jsonl`, 2026-12-13), fleet comparison, release (signing, licence).
-9. **Rest of phases 3 and 4:** Firefox, package managers, Office add-ins, shell extensions,
-   Winsock providers, task triggers. ~~Print monitors, shortcut targets, Active Setup, time
+8. **Phase 9 and 10:** ~~score, baseline, allowlist~~ (built 2026-12-10; score redone and allowlist tightened 2026-12-12, run), ~~timeline, ATT&CK map~~ (2026-12-12), ~~a line-per-record export for a SIEM~~ (`--jsonl`, 2026-12-13), ~~fleet comparison~~ (`fleet`, 2026-12-15; not yet tried on a real fleet), release (signing, licence).
+9. **Rest of phases 3 and 4:** Firefox, package managers, ~~Office add-ins, shell extensions,~~
+   ~~Winsock providers, task triggers~~ (built 2026-12-13 and 2026-12-15). ~~Print monitors, shortcut targets, Active Setup, time
    providers, netsh helpers, logon script, screensaver, the startup list's switch~~ (built and
    run 2026-12-13, section 0e); PowerShell profiles were built 2026-12-10.
 
@@ -767,7 +817,7 @@ U = unit, A = agrees with Windows, F = fired on a positive case, Q = quiet on st
 | Baseline (`--baseline`) | yes | - | 1 changed, 0 new (real) | yes (0 false) | a run with real changes |
 | Allowlist (`--allow`) | yes | - | 4 suppressed, 1 partial, 2 unused rules (real) | bad files stop the run (exit 3) | - |
 | Events | yes | counts agree, now by test (`event_counts_agree_with_windows`, and elevated `security_log_agrees_with_windows_as_admin`) | services, detections, Remote Desktop, audit change, short log, protection switched off, temporary exclusions (all real) | yes after one fix (re-run 2026-12-09: no "log wiped") | cleared log, new admin, failed sign-ins in bulk; and of the 2026-12-12 checks: clock change, WMI subscription, application-control block, account deleted, lockout, other group (unit only; section 0d has the table) |
-| Tests that prove themselves (`scripts\prove.ps1`, `rules_for_tests`) | - | 20 agreement tests | the first administrator pass failed one real comparison (audit policy), since fixed | 191 of 198 pass where they could fail (2026-12-13); a pass from an older build is refused | 6 planted tests need a throw-away machine; the drivers test was left out on request |
+| Tests that prove themselves (`scripts\prove.ps1`, `rules_for_tests`) | - | 20 agreement tests | the first administrator pass failed one real comparison (audit policy), since fixed | 200 of 207 pass where they could fail (2026-12-15); a pass from an older build is refused | 6 planted tests need a throw-away machine; the drivers test was left out on request |
 | Programs (deep scan) | yes | yes | Info (real) | yes | - |
 
 ## 5. Honing list (polish, not new checks)

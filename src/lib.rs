@@ -15,6 +15,7 @@ pub mod env;
 pub mod escalate;
 pub mod events;
 pub mod exes;
+pub mod fleet;
 pub mod harden;
 pub mod human;
 pub mod identity;

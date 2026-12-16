@@ -374,6 +374,13 @@ pub fn names_a_program(command: &str) -> bool {
     !program.is_empty() && !program.starts_with('/') && (program.contains('\\') || c.starts_with('"') || c.starts_with('%') || PROGRAM_ENDINGS.iter().any(|e| lower.ends_with(e)) || matches!(lower.as_str(), "rundll32" | "regsvr32" | "cmd" | "powershell" | "pwsh" | "wscript" | "cscript" | "mshta" | "msiexec"))
 }
 
+/// The library a Winsock transport provider's catalog entry names: the entry is a block of
+/// bytes that starts with the path as plain text, ending at the first zero byte.
+pub fn winsock_library(item: &[u8]) -> Option<String> {
+    let text: String = item.iter().take(260).take_while(|b| **b != 0).map(|b| *b as char).collect();
+    Some(text.trim().to_string()).filter(|t| !t.is_empty() && t.is_ascii())
+}
+
 /// A path written as a `file:///C:/x/y` address, as a path; anything else as it is.
 pub fn file_url(s: &str) -> String {
     let t = s.trim();
@@ -405,6 +412,7 @@ pub const SYSTEM_LIBRARIES: &[(&str, &str, &str)] = &[
     ("print processor", "HF-PERS-PRINT-PROCESSOR", "T1547.012"),
     ("time provider", "HF-PERS-TIME-PROVIDER", "T1547.003"),
     ("netsh helper", "HF-PERS-NETSH-HELPER", "T1546.007"),
+    ("winsock provider", "HF-PERS-WINSOCK-PROVIDER", "T1546"),
 ];
 
 /// A place every user can write to, where nothing that starts by itself for the whole machine belongs.
@@ -451,6 +459,8 @@ fn becomes(a: &Autorun) -> String {
             }
         }
         "netsh helper" => "whoever runs netsh next (administrators and management scripts do)".into(),
+        "winsock provider" => "every account whose programs use the network, SYSTEM included".into(),
+        "shell extension" if a.scope == "machine" => "every user who signs in (it is loaded into their Explorer)".into(),
         _ if a.scope == "machine" => "whoever signs in next (administrators included)".into(),
         _ => a.scope.clone(),
     }
@@ -463,6 +473,8 @@ fn when(a: &Autorun) -> &'static str {
         "print monitor" | "print processor" => "when the print spooler next starts",
         "time provider" => "when the Windows Time service next starts",
         "netsh helper" => "when netsh is next run",
+        "winsock provider" => "when a program next uses the network",
+        "shell extension" => "when Explorer next starts or a right-click menu is next opened",
         "screensaver" => "when the user is next idle",
         _ => "at the next sign-in",
     }
@@ -660,10 +672,11 @@ pub fn judge(f: &Facts) -> Vec<Finding> {
         out.push(Finding {
             id,
             severity: if unvouched { Severity::High } else { Severity::Low },
-            title: format!("A {kind} that is not part of Windows is registered"),
+            title: format!("A {} that is not part of Windows is registered", kind.replace("winsock", "Winsock")),
             evidence: joined(items, 15),
             why: match *kind {
                 "print monitor" | "print processor" => "The print spooler loads every library registered here, as SYSTEM, each time it starts, and keeps it loaded. Printer makers register their own; it is also a known way to have code run as SYSTEM at every boot without a service or task of its own. One with no trusted signature has nobody vouching for it.",
+                "winsock provider" => "Windows loads every Winsock provider into each program that uses the network: browsers, mail, and system services too. A name-lookup provider sees every name a program asks for; a protocol provider sits in the path of the traffic itself. Windows ships its own; a few products add one (older network software, some filters). Because it is loaded everywhere, a provider nobody vouches for is code in every networked program on the machine, and Windows refuses to load one into its protected processes, which the events section shows as refused loads.",
                 "time provider" => "The Windows Time service loads every enabled library registered as a time provider when it starts. Windows ships two and Hyper-V a third; anything else there runs inside a system service at every boot.",
                 _ => "netsh loads every helper library registered here each time it is run, with the rights of whoever runs it, and administrators and management scripts run netsh often. Windows registers about twenty of its own; another one is code that runs whenever netsh does.",
             },
@@ -698,6 +711,21 @@ pub fn judge(f: &Facts) -> Vec<Finding> {
             "Word loads every template and add-in in its STARTUP folder, and Excel opens every workbook and add-in in XLSTART, each time the program starts and without asking. Macros in them run with the user's rights. The folders are empty on nearly every machine; a file there is either a deliberate company template or somebody keeping code running.",
             "Open the folder and look at each file (with macros disabled). Remove what nobody put there on purpose.",
             "T1137",
+            "",
+        ));
+    }
+    // Shell extensions from other makers: libraries inside Explorer. Common and mostly harmless,
+    // so a list; an unsigned one is also among the unsigned programs that start by themselves.
+    let shell: Vec<String> = live.iter().filter(|a| a.kind == "shell extension" && a.exists != Some(false) && !a.signer.as_deref().is_some_and(|s| s.starts_with("Microsoft "))).map(|a| format!("{} [{}]: {} ({})", a.name, a.scope, a.target, match (a.signature, a.signer.as_deref()) { ("embedded" | "catalog", Some(s)) => format!("signed by {s}"), (s, _) => s.to_string() })).collect();
+    if !shell.is_empty() {
+        out.push(finding(
+            "HF-PERS-SHELL-EXTENSION",
+            Severity::Info,
+            "Shell extension(s) from other makers are loaded into Explorer",
+            joined(shell, 25),
+            "A shell extension is a library Explorer loads into itself: for the marks on icons as soon as Explorer starts, for right-click menus at the first right-click. It runs as the signed-in user in a program that is always open, and an administrator's Explorer loads it too. Archivers, cloud-drive and graphics software install them; it is also a place to keep code running that no startup list shows.",
+            "Check each against the software that should be on this machine. An entry of a removed program can be deleted (the AUTORUN line names the key).",
+            "T1546",
             "",
         ));
     }
@@ -1315,5 +1343,36 @@ mod tests {
         assert_eq!(got.iter().map(|x| (x.id, x.severity, x.attack)).collect::<Vec<_>>(), [("HF-PERS-OFFICE-ADDIN", Severity::Info, "T1137.006"), ("HF-PERS-OFFICE-STARTUP-FILE", Severity::Medium, "T1137"), ("HF-PERS-UNSIGNED", Severity::Medium, "T1547.001")]);
         assert_eq!(got[0].evidence, r"Excel: Helper [machine]: C:\Users\ann\AppData\Local\h\h.dll (unsigned) | Outlook: Meetings (Vendor.Addin) [machine]: C:\Program Files\V\m.dll (signed by Vendor Inc)");
         assert_eq!(got[1].evidence, r"Word: normal2.dotm in C:\Users\ann\AppData\Roaming\Microsoft\Word\STARTUP [user folder ann]");
+    }
+
+    #[test]
+    fn winsock_providers_and_shell_extensions() {
+        // A transport provider's catalog entry as Windows stores it: the path, zero bytes, then the protocol's description.
+        let mut item = br"%SystemRoot%\system32\mswsock.dll".to_vec();
+        item.resize(888, 0);
+        item[376..384].copy_from_slice(&[b'T', 0, b'C', 0, b'P', 0, 0, 0]);
+        assert_eq!(winsock_library(&item).as_deref(), Some(r"%SystemRoot%\system32\mswsock.dll"));
+        assert_eq!((winsock_library(&[0u8; 888]), winsock_library(&[]), winsock_library(&[0xFF, 0xFE, 0x41, 0])), (None, None, None));
+        let lib = |kind: &'static str, name: &str, target: &str, signature: &'static str, signer: Option<&str>| Autorun { kind, name: name.into(), scope: "machine".into(), command: target.into(), target: target.into(), exists: Some(true), signature, signer: signer.map(str::to_string), enabled: true, ..Default::default() };
+        // Windows' own of both kinds say nothing.
+        let own = Facts { autoruns: vec![lib("winsock provider", "network protocols: 14 protocol(s)", r"C:\Windows\System32\mswsock.dll", "catalog", Some("Microsoft Windows")), lib("shell extension", "Sharing (right-click menus)", r"C:\Windows\System32\ntshrui.dll", "catalog", Some("Microsoft Windows")), lib("shell extension", " OneDrive1 (icon marks)", r"C:\Program Files\Microsoft OneDrive\FileSyncShell64.dll", "embedded", Some("Microsoft Corporation"))], ..Default::default() };
+        assert!(judge(&own).is_empty(), "{:?}", judge(&own).iter().map(|x| x.id).collect::<Vec<_>>());
+        // Another maker's signed provider is Low (seen on a real PC: a name-lookup provider of a
+        // music program's network service); an unsigned one is High. A signed shell extension is
+        // a list entry; an unsigned one is also among the unsigned programs.
+        let other = Facts {
+            autoruns: vec![
+                lib("winsock provider", "name lookups: mdnsNSP", r"C:\Program Files\Maker\mdnsNSP.dll", "embedded", Some("Maker Inc.")),
+                lib("shell extension", "Archiver (right-click menus)", r"C:\Program Files\Arc\arc.dll", "unsigned", None),
+                lib("shell extension", "GfxContext (right-click menus)", r"C:\Windows\System32\DriverStore\FileRepository\g.inf_amd64_1\gfx.dll", "embedded", Some("Graphics Corp")),
+            ],
+            ..Default::default()
+        };
+        let got = judge(&other);
+        assert_eq!(got.iter().map(|x| (x.id, x.severity, x.attack)).collect::<Vec<_>>(), [("HF-PERS-WINSOCK-PROVIDER", Severity::Low, "T1546"), ("HF-PERS-SHELL-EXTENSION", Severity::Info, "T1546"), ("HF-PERS-UNSIGNED", Severity::Medium, "T1547.001")]);
+        assert_eq!((got[0].title.as_str(), got[0].evidence.as_str()), ("A Winsock provider that is not part of Windows is registered", r"name lookups: mdnsNSP: C:\Program Files\Maker\mdnsNSP.dll (signed by Maker Inc.)"));
+        assert_eq!(got[1].evidence, r"Archiver (right-click menus) [machine]: C:\Program Files\Arc\arc.dll (unsigned) | GfxContext (right-click menus) [machine]: C:\Windows\System32\DriverStore\FileRepository\g.inf_amd64_1\gfx.dll (signed by Graphics Corp)");
+        let loud = judge(&Facts { autoruns: vec![lib("winsock provider", "network protocols: 1 protocol(s)", r"C:\ProgramData\x\lsp.dll", "unsigned", None)], ..Default::default() });
+        assert_eq!(loud.iter().map(|x| (x.id, x.severity)).collect::<Vec<_>>(), [("HF-PERS-WINSOCK-PROVIDER", Severity::High)]);
     }
 }

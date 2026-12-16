@@ -40,10 +40,11 @@ One of these says what to do. With no arguments at all, HuntFacts prints its hel
 | `probe sig FILE...` | How each file is signed, by whom, and whether this machine trusts the signature. |
 | `probe acl PATH...` | Who below administrator level can change each file or folder. |
 | `probe hash FILE...` | SHA-256 of each file. |
+| `fleet PATH...` | Compares the JSON reports of many machines: files, or folders of them. See *Many machines* in part 4. It reads the reports only, touches no machine, and writes nothing. `--json` prints the comparison as JSON. |
 | `--version` | Prints the version. |
 | `--help`, `-h`, `/?` | Prints the short help. |
 
-Give only one of `--quick`, `--all`, `--only`. `probe` and `selftest` read only and write no file.
+Give only one of `--quick`, `--all`, `--only`. `probe`, `selftest` and `fleet` read only and write no file.
 
 ## 3. Options
 
@@ -156,6 +157,24 @@ findings (a hash from your `--ioc` list counts); `3` bad option, or a file given
 **Finding ids** (`HF-...`) name the check, never the machine, and stay the same across
 versions, so two runs can be compared.
 
+**Many machines** (`HuntFacts.exe fleet PATH...`): give it the `.json` reports of several
+machines, as files or as folders of them. It prints:
+
+| Part | Content |
+|---|---|
+| 1. Machines | Each machine, worst first: risk word and score, findings by severity, whether its run was elevated, the report's date. Where a machine has several reports the newest is used and the others are named. |
+| 2. Findings across the machines | Each finding id with how many machines have it and which, by severity and then the fewest machines first. With three machines or more, a finding only one has is marked. |
+| 3. What few machines have | Programs that start by themselves, running programs, listening ports, installed programs, drivers, browser and editor extensions, administrators and shared folders that one machine has and the others do not (in a large fleet: no more than one machine in twenty). Needs three machines or more. |
+| 4. What the comparison could not see | Machines not run as administrator, and sections that did not read everything. |
+
+Two things are the same thing when they differ only by what differs between machines for no
+reason: the machine's own name, the user's folder, version numbers and ids in folder names,
+and port numbers Windows hands out at random. Things are compared only among machines that ran
+with the same rights, so what a run without administrator could not see is not counted as
+missing. Reports made by different builds of HuntFacts are named as such: a newer build reads
+more, and a thing only its machines show may be rare for that reason alone. Rare is where to
+look first; it is not a verdict.
+
 **Lines for a SIEM** (`--jsonl`): one JSON object per line, nothing else on the screen. Every
 line has `line` (what kind it is), `host`, `run_started`, `tool` and `schema`, so a line can
 be understood, and joined to the rest of its run, without the others.
@@ -255,7 +274,9 @@ Findings: `HF-BRW-FORCED-EXTENSION`, `HF-BRW-EXTENSION-NOT-FROM-STORE`, `HF-BRW-
 Everything that starts by itself: services, Run keys of the machine and of every loaded user,
 startup folders, scheduled tasks, WMI subscriptions (elevated only), sign-in and boot hooks,
 COM classes a user's registry replaces, Active Setup, a user's logon script and screensaver,
-and the libraries the print spooler, the Windows Time service and netsh load because the
+shell extensions (the libraries Explorer loads for marks on icons and for right-click menus),
+Winsock providers (libraries Windows loads into every program that uses the network), and the
+libraries the print spooler, the Windows Time service and netsh load because the
 registry names them; Office add-ins (Click-to-Run Office keeps its own in its own copy of the
 registry, which is read too) and files in Word's and Excel's startup folders. For a scheduled
 task the record says what starts it and whether it signs in with a stored password (task
@@ -274,6 +295,7 @@ services, tasks and libraries are counted, not listed.
 | `HF-PERS-PS-PROFILE` | PowerShell profile scripts exist and run whenever PowerShell starts (Medium when machine-wide). |
 | `HF-PERS-HOOK`, `HF-PERS-WMI-SUBSCRIPTION`, `HF-PERS-COM-OVERRIDE` | A sign-in or boot hook that is not as Windows ships it; WMI subscriptions; a user's registry replacing a machine COM class. |
 | `HF-PERS-PRINT-MONITOR`, `HF-PERS-PRINT-PROCESSOR`, `HF-PERS-TIME-PROVIDER`, `HF-PERS-NETSH-HELPER` | A library that is not part of Windows is registered to be loaded by the print spooler (as SYSTEM), by the Windows Time service, or by netsh each time it runs. Low when a maker's trusted signature vouches for it (printer makers register monitors); High when it is unsigned, untrusted, or sits in a folder users' programs can write to. |
+| `HF-PERS-WINSOCK-PROVIDER`, `HF-PERS-SHELL-EXTENSION` | A Winsock provider that is not part of Windows: loaded into every program that uses the network (Low when a maker's trusted signature vouches for it, High when unsigned or in a folder users' programs can write to). Shell extensions from makers other than Microsoft, loaded into Explorer (Info; an unsigned one is also under `HF-PERS-UNSIGNED`). |
 | `HF-PERS-LOGON-SCRIPT`, `HF-PERS-SCREENSAVER` | A user's registry names a script to run at every sign-in (`UserInitMprLogonScript`); a user's screensaver is a program that is not part of Windows. |
 | `HF-PERS-TASK-STORED-PASSWORD` | A scheduled task signs in with an account's stored password, which an administrator of the machine can read back. Low; High when the account is on your `--privileged-list`. |
 | `HF-PERS-OFFICE-ADDIN`, `HF-PERS-OFFICE-STARTUP-FILE` | Office add-ins from makers other than Microsoft that load when the Office program starts (Info; an unsigned one is also under `HF-PERS-UNSIGNED`); a file in Word's STARTUP or Excel's XLSTART folder, which the program opens at every start (Medium). |
@@ -457,6 +479,12 @@ credentials readable.
 
 - It changes nothing on the machine except its two report files.
 - It never writes the value of a credential or secret: only where it is, what kind, and whose.
+  That holds for command lines too: a service, task or Run entry started with a key, token or
+  password (`--key VALUE`, `/token:VALUE`, `PASSWORD=VALUE`, or the password in a
+  `scheme://user:password@host` address) is shown with `<secret-of-N-characters-not-written>`
+  in its place, in every output and in the events that name service paths. What is recognised
+  is the option's name; a secret passed with no telling name before it cannot be told from any
+  other argument and is not taken out.
 - It uses no network. The list of known-bad drivers is built in and as old as the build.
 - It does not read the memory of other programs and does not open the sign-in process.
 - One check touches something that is running: to read who may write to a named pipe,
@@ -557,7 +585,8 @@ shortcut starts, which startup entries are switched off, the saved Wi-Fi network
 connections (`netstat`, asked before and after), the SSH client's known machines (and
 OpenSSH's own `ssh-keygen` where it is installed), the sign-in protocol settings, the fixed
 drives, that a listed account which is signed in is found, the Office add-in keys, the saved
-Remote Desktop files, the editor's extension list, and as
+Remote Desktop files, the editor's extension list, the Winsock catalogs (`netsh winsock`), the
+shell-extension keys, and as
 administrator the audit policy, user rights, the Security log, shadow copies (`vssadmin`),
 what starts each scheduled task and which sign in with a stored password (Task Scheduler's
 own interface),
@@ -566,4 +595,6 @@ protection. A test in `src\run.rs` writes a real run as SIEM lines and has Windo
 line back. One test has Windows write a memory dump of the test program itself and reads the
 hive Windows keeps as the template for new profiles, to prove the readers on real files, and
 plants a hand-made hive copy under a name that says nothing to prove it is found. They change
-nothing on the machine; four of them write temporary files and remove them.
+nothing on the machine; four of them write temporary files and remove them. One test runs the
+sections that keep stored command lines on the real machine and requires that no value it
+would write still holds a secret option's value.

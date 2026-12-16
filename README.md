@@ -36,9 +36,9 @@ program on a real Windows PC. To test the Windows parts by hand on a throw-away 
 **Since 2026-12-12 every test has to prove its pass.** `scripts\prove.ps1` runs the tests as a
 normal user and again as administrator (one UAC prompt) and lists, test by test, where each
 passed; no test may pass without checking something, and a test in the source enforces that.
-Thirty-four of the tests compare the tool's reading with Windows' own answer. Last result on the
-development PC (2026-12-13): 191 of 198 proved, 0 failed; 6 need the planted fixtures and 1 (drivers) was
-left out on request. `docs/HELP.md` section 9 has the rules; `TRACKING.md` sections 0d to 0g the runs.
+Thirty-six of the tests compare the tool's reading with Windows' own answer. Last result on the
+development PC (2026-12-15): 200 of 207 proved, 0 failed; 6 need the planted fixtures and 1 (drivers) was
+left out on request. `docs/HELP.md` section 9 has the rules; `TRACKING.md` sections 0d to 0h the runs.
 
 **Added 2026-12-13:** startup shortcuts are read (the entry is the program a shortcut points
 at), entries switched off in the startup list are marked and no longer reported as starting,
@@ -51,7 +51,11 @@ Kerberos and NTLM settings, files in drive roots, deleted folders that hold prog
 copy state, and `--ads full` (hidden streams on whole drives). Third batch: copies of the
 password hives and dumps of the sign-in process left on disk (told by what is inside the file,
 not by its name), saved Remote Desktop files, Office add-ins, what starts each scheduled task
-and whether it holds a stored password, and code editor extensions.
+and whether it holds a stored password, and code editor extensions. 2026-12-15: Winsock
+providers, shell extensions, and `HuntFacts.exe fleet PATH...`, which compares the reports of
+many machines and shows what only one of them has. The same day a real fault was fixed: a
+key on a service's command line was being written into the report; values of secret-named
+options are now taken out of every stored command line before anything is written.
 
 | Part | State |
 | --- | --- |
@@ -388,6 +392,7 @@ HuntFacts.exe selftest        check this build's Windows plumbing on this box
 HuntFacts.exe probe sig FILE...   how each file is signed, by whom, and whether this box trusts it
 HuntFacts.exe probe acl PATH...   who below administrator level can change each file or folder
 HuntFacts.exe probe hash FILE...  SHA-256 of each file
+HuntFacts.exe fleet PATH...       compare the JSON reports of many machines; reads the reports only
 HuntFacts.exe --quick         the fast sections
 HuntFacts.exe --all           every section
 HuntFacts.exe --only system   named sections (--list shows them)

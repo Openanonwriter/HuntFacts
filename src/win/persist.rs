@@ -563,6 +563,120 @@ fn more_places(f: &mut Facts, cache: &mut Cache) {
     }
 }
 
+/// Winsock providers: libraries Windows loads into every program that uses the network, for
+/// name lookups (namespace providers) and for the protocols themselves (transport providers).
+/// Each catalog exists twice on 64-bit Windows, for 64-bit and for 32-bit programs.
+fn winsock(f: &mut Facts, cache: &mut Cache) {
+    let base = r"SYSTEM\CurrentControlSet\Services\WinSock2\Parameters";
+    let Ok(Some(p)) = Key::open(Root::Machine, base, View::Native64) else { return };
+    let names = p.string("Current_NameSpace_Catalog").unwrap_or_else(|| "NameSpace_Catalog5".into());
+    let protocols = p.string("Current_Protocol_Catalog").unwrap_or_else(|| "Protocol_Catalog9".into());
+    let root = sysroot();
+    // A 32-bit program asking for System32 is given SysWOW64: the file it really loads.
+    let for_32_bit = |path: &str| -> String {
+        let expanded = expand(path.trim().trim_matches('"'), &|n| std::env::var(n).ok());
+        let prefix = format!(r"{}\system32\", root.to_lowercase());
+        match expanded.to_lowercase().strip_prefix(&prefix) {
+            Some(_) => Some(format!(r"{root}\SysWOW64\{}", &expanded[prefix.len()..])).filter(|p| Path::new(p).is_file()).unwrap_or(expanded),
+            None => expanded,
+        }
+    };
+    for (entries, label, narrow) in [("Catalog_Entries64", "", false), ("Catalog_Entries", " (for 32-bit programs)", true)] {
+        let key = format!(r"{base}\{names}\{entries}");
+        if let Ok(Some(all)) = Key::open(Root::Machine, &key, View::Native64) {
+            for id in all.subkeys().unwrap_or_default() {
+                let Ok(Some(k)) = Key::open(Root::Machine, &format!(r"{key}\{id}"), View::Native64) else { continue };
+                let Some(dll) = k.string("LibraryPath") else { continue };
+                // The name is often a pointer into a resource ("@file,-1000"): the library says more.
+                let shown = k.string("DisplayString").filter(|d| !d.starts_with('@') && !d.trim().is_empty()).unwrap_or_else(|| dll.rsplit('\\').next().unwrap_or(&dll).to_string());
+                let path = if narrow { for_32_bit(&dll) } else { dll };
+                library(f, cache, "winsock provider", format!("name lookups: {shown}{label}"), format!(r"HKLM\{key}\{id}"), path, "System32", "", k.dword("Enabled") != Some(0));
+            }
+        }
+        // Transport providers: one entry per protocol, the library's path at the start of each.
+        let key = format!(r"{base}\{protocols}\{entries}");
+        if let Ok(Some(all)) = Key::open(Root::Machine, &key, View::Native64) {
+            let mut seen: Vec<(String, usize, String)> = Vec::new();
+            for id in all.subkeys().unwrap_or_default() {
+                let Ok(Some(k)) = Key::open(Root::Machine, &format!(r"{key}\{id}"), View::Native64) else { continue };
+                let Ok(Some(Value::Binary(item))) = k.value("PackedCatalogItem") else { continue };
+                let Some(dll) = crate::persist::winsock_library(&item) else { continue };
+                match seen.iter_mut().find(|s| s.0.eq_ignore_ascii_case(&dll)) {
+                    Some(s) => s.1 += 1,
+                    None => seen.push((dll, 1, format!(r"HKLM\{key}\{id}"))),
+                }
+            }
+            for (dll, count, location) in seen {
+                let path = if narrow { for_32_bit(&dll) } else { dll };
+                library(f, cache, "winsock provider", format!("network protocols: {count} protocol(s){label}"), location, path, "System32", "", true);
+            }
+        }
+    }
+}
+
+/// Shell extensions: libraries Explorer loads into itself, for the small marks on icons (loaded
+/// when Explorer starts) and for right-click menus (loaded at the first right-click). One entry
+/// per library and owner; a class that names no library (an app package's own) is left out.
+fn shell_extensions(f: &mut Facts, cache: &mut Cache) {
+    // Where a class is looked up, and whose registry the extension is registered in.
+    let mut owners: Vec<(Root, String, String, String)> = vec![(Root::Machine, r"SOFTWARE\Classes".into(), "machine".into(), r"HKLM\SOFTWARE\Classes".into())];
+    if let Ok(Some(users)) = Key::open(Root::Users, "", View::Native64) {
+        for hive in users.subkeys().unwrap_or_default().into_iter().filter(|s| s.ends_with("_Classes")) {
+            owners.push((Root::Users, hive.clone(), format!("user {}", hive.trim_end_matches("_Classes")), format!(r"HKU\{hive}")));
+        }
+    }
+    let library_of = |clsid: &str, own: Option<(Root, &str)>| -> Option<String> {
+        let places = own.into_iter().map(|(r, b)| (r, b.to_string(), View::Native64)).chain([(Root::Machine, r"SOFTWARE\Classes".to_string(), View::Native64), (Root::Machine, r"SOFTWARE\Classes".to_string(), View::Wow32)]);
+        places.into_iter().find_map(|(root, base, view)| Key::open(root, &format!(r"{base}\CLSID\{clsid}\InprocServer32"), view).ok().flatten().and_then(|k| k.string("")).filter(|d| !d.trim().is_empty()))
+    };
+    // (scope, library in lower case) -> (handler names, kinds, first key)
+    let mut found: Vec<(String, String, Vec<String>, Vec<&'static str>, String)> = Vec::new();
+    let mut add = |scope: &str, dll: String, name: String, kind: &'static str, location: String| {
+        let key = dll.to_lowercase();
+        match found.iter_mut().find(|x| x.0 == scope && x.1.to_lowercase() == key) {
+            Some(x) => {
+                if !x.2.contains(&name) {
+                    x.2.push(name);
+                }
+                if !x.3.contains(&kind) {
+                    x.3.push(kind);
+                }
+            }
+            None => found.push((scope.to_string(), dll, vec![name], vec![kind], location)),
+        }
+    };
+    let overlays = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\ShellIconOverlayIdentifiers";
+    for (view, label) in [(View::Native64, ""), (View::Wow32, " (32-bit)")] {
+        let Ok(Some(all)) = Key::open(Root::Machine, overlays, view) else { continue };
+        for name in all.subkeys().unwrap_or_default() {
+            let Some(clsid) = Key::open(Root::Machine, &format!(r"{overlays}\{name}"), view).ok().flatten().and_then(|k| k.string("")) else { continue };
+            if let Some(dll) = library_of(clsid.trim(), None) {
+                add("machine", dll, name.trim().to_string(), "icon marks", format!(r"HKLM\{overlays}{label}\{name}"));
+            }
+        }
+    }
+    for (root, base, scope, shown) in &owners {
+        for class in ["*", "AllFilesystemObjects", "Directory", r"Directory\Background", "Folder", "Drive"] {
+            let key = format!(r"{base}\{class}\shellex\ContextMenuHandlers");
+            let Ok(Some(all)) = Key::open(*root, &key, View::Native64) else { continue };
+            for name in all.subkeys().unwrap_or_default() {
+                // The class id is the key's value, or the key's own name.
+                let value = Key::open(*root, &format!(r"{key}\{name}"), View::Native64).ok().flatten().and_then(|k| k.string("")).unwrap_or_default();
+                let clsid = if value.trim().starts_with('{') { value.trim().to_string() } else if name.starts_with('{') { name.clone() } else { continue };
+                if let Some(dll) = library_of(&clsid, Some((*root, base.as_str()))) {
+                    add(scope, dll, if name.starts_with('{') { clsid.clone() } else { name.trim().to_string() }, "right-click menus", format!(r"{shown}\{class}\shellex\ContextMenuHandlers\{name}"));
+                }
+            }
+        }
+    }
+    for (scope, dll, names, kinds, location) in found {
+        let command = dll.clone();
+        let mut a = Autorun { kind: "shell extension", name: format!("{} ({})", names.join(", "), kinds.join(" and ")), location, scope, target: resolve(&command), command, enabled: true, ..Default::default() };
+        inspect(&mut a, cache);
+        f.autoruns.push(a);
+    }
+}
+
 /// Add-ins the Office programs load, and files in the folders Word and Excel open at every
 /// start. Office installed by Click-to-Run (the usual kind) keeps its own add-ins and their
 /// classes in its own copy of the registry: both places are read.
@@ -659,6 +773,8 @@ pub fn collect(budget: &Budget, errors: &mut Vec<String>) -> Facts {
     startup_folders(&mut f, &mut cache, &off);
     more_places(&mut f, &mut cache);
     office(&mut f, &mut cache);
+    winsock(&mut f, &mut cache);
+    shell_extensions(&mut f, &mut cache);
     com_overrides(&mut f, budget);
     wmi_subscriptions(&mut f, errors);
     services(&mut f, &mut cache, budget, errors);
@@ -666,6 +782,15 @@ pub fn collect(budget: &Budget, errors: &mut Vec<String>) -> Facts {
         tasks(&mut f, &mut cache, budget, errors);
     }
     ps_profiles(&mut f);
+    // A stored command line can carry a key, token or password (seen on a real PC: an agent's
+    // service started with its key). What it starts has been worked out from the full line
+    // above; from here on, and in everything written, the value is not there.
+    for a in f.autoruns.iter_mut() {
+        a.command = crate::model::command_without_secrets(&a.command);
+    }
+    for h in f.hooks.iter_mut() {
+        h.value = crate::model::command_without_secrets(&h.value);
+    }
     f
 }
 

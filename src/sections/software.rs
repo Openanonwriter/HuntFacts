@@ -5,7 +5,7 @@
 use super::{Ctx, Out};
 use crate::json::Json;
 use crate::model::Record;
-use crate::software::{is_intruder_tool, is_remote_tool, Facts};
+use crate::software::{is_intruder_tool, Facts};
 
 pub fn records(f: &Facts) -> Vec<Record> {
     let mut out = vec![Record {
@@ -18,7 +18,7 @@ pub fn records(f: &Facts) -> Vec<Record> {
         ],
     }];
     for p in &f.programs {
-        let kind = if is_remote_tool(&p.name) { "remote access" } else if is_intruder_tool(&p.name) { "intruder tool" } else { "" };
+        let kind = if crate::software::is_remote_program(&p.name, &p.publisher) { "remote access" } else if is_intruder_tool(&p.name) { "intruder tool" } else { "" };
         out.push(Record {
             kind: "PROGRAM",
             fields: vec![

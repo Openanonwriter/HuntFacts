@@ -110,6 +110,77 @@ pub struct Report {
     pub compared: Option<crate::baseline::Compared>,
 }
 
+/// Whether a command-line option's name says its value is a secret: `--key`, `/token:`,
+/// `-Password`, `--api-key`, `licensekey=`.
+fn secret_option(name: &str) -> bool {
+    let lower = name.trim_start_matches(['-', '/']).to_lowercase();
+    let n: String = lower.chars().filter(|c| c.is_alphanumeric()).collect();
+    if n.is_empty() {
+        return false;
+    }
+    // "key" as a word of its own (--key, --install-key, API_KEY), or one of the usual compounds
+    // written together; not every word that ends in those letters (--monkey, --hotkey).
+    let key = lower.split(['-', '_', '.']).next_back() == Some("key") || ["apikey", "accesskey", "privatekey", "secretkey", "licensekey", "installkey", "enrollkey", "enrollmentkey", "authkey", "productkey", "agentkey", "sitekey", "clientkey", "customerkey", "tenantkey", "deploykey", "activationkey", "serialkey", "registrationkey", "sharedkey"].iter().any(|w| n.ends_with(w));
+    key || ["password", "passwd", "pwd", "passphrase", "secret", "token", "credential", "connectionstring", "psk"].iter().any(|w| n.contains(w)) || matches!(n.as_str(), "pass" | "auth" | "sas")
+}
+
+/// A stored command line with the values of secret-looking options taken out. Services, tasks
+/// and Run keys are started with whatever their installer wrote, and some installers write a
+/// key, token or password there. The report says that there is one and how long it is, never
+/// what it is. `--key VALUE`, `--key=VALUE`, `/key:VALUE`, `KEY=VALUE` and the password in a
+/// `scheme://user:password@host` address are covered; everything else is left as it is.
+pub fn command_without_secrets(command: &str) -> String {
+    // Words and the spaces between them, a quoted stretch counting as part of its word.
+    let mut parts: Vec<(String, String)> = Vec::new();
+    let (mut gap, mut word, mut quoted) = (String::new(), String::new(), false);
+    for c in command.chars() {
+        if c == '"' {
+            quoted = !quoted;
+        }
+        if c.is_whitespace() && !quoted {
+            if !word.is_empty() {
+                parts.push((std::mem::take(&mut gap), std::mem::take(&mut word)));
+            }
+            gap.push(c);
+        } else {
+            word.push(c);
+        }
+    }
+    let tail = if word.is_empty() { gap } else { parts.push((gap, word)); String::new() };
+    // One word without spaces, so the line still splits into the same arguments and a second pass leaves it alone.
+    let hidden = |value: &str| if value.starts_with("<secret-of-") { value.to_string() } else { format!("<secret-of-{}-characters-not-written>", value.trim_matches('"').chars().count()) };
+    let mut hide_next = false;
+    for (_, word) in parts.iter_mut() {
+        let option = word.starts_with('-') || (word.starts_with('/') && !word[1..].contains('/') && !word[1..].contains('\\'));
+        if hide_next {
+            hide_next = false;
+            // The value of the option before it, unless what follows is another option.
+            if !word.starts_with('-') {
+                *word = hidden(word);
+                continue;
+            }
+        }
+        // name=value, and for an option also name:value. A drive path ("C:\x") is not one.
+        let split = word.char_indices().find(|(i, c)| *i > 0 && (*c == '=' || (*c == ':' && option))).map(|(i, _)| i);
+        match split {
+            Some(at) if secret_option(&word[..at]) && word.len() > at + 1 => *word = format!("{}{}", &word[..=at], hidden(&word[at + 1..])),
+            None if option && secret_option(word) => hide_next = true,
+            _ => {}
+        }
+        // The password in an address: scheme://user:password@host
+        if let Some(scheme) = word.find("://") {
+            let rest = &word[scheme + 3..];
+            let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+            if let Some(at) = rest[..host_end].rfind('@') {
+                if let Some(colon) = rest[..at].find(':') {
+                    *word = format!("{}{}{}", &word[..scheme + 3 + colon + 1], hidden(&rest[colon + 1..at]), &rest[at..]);
+                }
+            }
+        }
+    }
+    parts.iter().map(|(gap, word)| format!("{gap}{word}")).collect::<String>() + &tail
+}
+
 /// A cell of a tab-separated line: tabs and line breaks from the box cannot break the line format.
 pub fn cell(s: &str) -> String {
     s.chars().map(|c| if c == '\t' || c == '\n' || c == '\r' || c.is_control() { ' ' } else { c }).collect()
@@ -491,5 +562,38 @@ mod tests {
         assert!(j.starts_with("{\n  \"schema\": 1,\n  \"verdict\": \"1 findings"), "{j}");
         assert!(j.contains("\"score\":") && j.contains("\"risk\":"), "{j}");
         assert!(j.contains("\"elevated\": false") && j.contains("\"status\": \"out_of_time\"") && j.contains("\"name\": \"Win\\t11\\nPro\"") && j.contains("\"attack\": null"), "{j}");
+    }
+
+    #[test]
+    fn secrets_on_a_command_line_are_not_written() {
+        let c = command_without_secrets;
+        // The case seen on a real PC: a management agent's service started with its key (a made-up one here).
+        assert_eq!(c(r#""C:\Program Files\Agent\agent.exe" --key q8Zr4mT1vW9xK2bN7pL5sD3f --action=run"#), r#""C:\Program Files\Agent\agent.exe" --key <secret-of-24-characters-not-written> --action=run"#);
+        assert_eq!(c(r"C:\Agent\a.exe /token:abc123def /quiet"), r"C:\Agent\a.exe /token:<secret-of-9-characters-not-written> /quiet");
+        assert_eq!(c(r#"tool.exe -Password "two words here" -Verbose"#), "tool.exe -Password <secret-of-14-characters-not-written> -Verbose");
+        assert_eq!(c("svc.exe --api-key=xyz --port 8080"), "svc.exe --api-key=<secret-of-3-characters-not-written> --port 8080");
+        assert_eq!(c("setup.exe INSTALLKEY=AAAA-BBBB /qn"), "setup.exe INSTALLKEY=<secret-of-9-characters-not-written> /qn");
+        assert_eq!(c("sync.exe --url https://svc:hunter2@files.example.org/in --once"), "sync.exe --url https://svc:<secret-of-7-characters-not-written>@files.example.org/in --once");
+        // An option that takes no value, at the end or before another option, hides nothing.
+        assert_eq!((c("a.exe --use-token"), c("a.exe --token --quiet")), ("a.exe --use-token".to_string(), "a.exe --token --quiet".to_string()));
+        // What is no secret stays exactly as it was, spacing included.
+        for plain in [
+            r#""C:\Program Files\V\up.exe" /silent  /update"#,
+            r"C:\WINDOWS\system32\svchost.exe -k netsvcs -p",
+            r"C:\Windows\System32\Rundll32.exe C:\Windows\System32\mscories.dll,Install",
+            "powershell.exe -NoProfile -EncodedCommand AAAA",
+            r"cmd.exe /c C:\Tools\run.bat",
+            r"\\srv\share\tool.exe --keyboard us --monkey 3",
+            "https://example.org/a?b=c",
+            r"%SystemRoot%\system32\unregmp2.exe /ShowWMP",
+            "",
+            "   ",
+        ] {
+            assert_eq!(c(plain), plain);
+        }
+        // Done twice it changes nothing more: what was taken out stays out and nothing else goes.
+        for again in [r#""C:\x\a.exe" --key abc --action=run"#, "a.exe /password:x y", "KEY=v"] {
+            assert_eq!(c(&c(again)), c(again));
+        }
     }
 }

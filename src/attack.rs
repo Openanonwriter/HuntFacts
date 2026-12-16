@@ -73,6 +73,7 @@ pub fn name(id: &str) -> &'static str {
         "T1542" => "Pre-OS Boot",
         "T1543.003" => "Create or Modify System Process: Windows Service",
         "T1037.001" => "Boot or Logon Initialization Scripts: Logon Script (Windows)",
+        "T1546" => "Event Triggered Execution",
         "T1546.002" => "Event Triggered Execution: Screensaver",
         "T1546.003" => "Event Triggered Execution: WMI Event Subscription",
         "T1546.007" => "Event Triggered Execution: Netsh Helper DLL",

@@ -18,7 +18,7 @@ proven with is in `TRACKING.md`; how to use the tool is in `docs/HELP.md`.
 | 6 Files, downloads, hidden data | **About three quarters done** (`downloads`, `streams`); chat-app folders and PerfLogs added 2026-12-10; `--ioc` built and run 2026-12-12 | `--ads full`, timestamp tricks, shadow copies |
 | 7 Credentials | **Done within the owner's scope** (section `credentials`); copies of the password hives, dumps of the sign-in process, directory database copies and saved Remote Desktop files added 2026-12-13 | Kerberos tickets, browser saved-login counts, IIS and SCCM files |
 | 8 Event log | **Done but for Sysmon** (section `events`); run elevated and not on a real PC 2026-12-12 | Sysmon if present, firewall profile changes; seven of the newer checks have had no real event to fire on (see TRACKING.md) |
-| 9 Correlation, scoring, fleet | **About half done**: six joined findings, score (redone 2026-12-12), baseline, allowlist, timeline, ATT&CK map; run on a real PC 2026-12-12 | fleet comparison (`--jsonl`, the line-per-record export for a SIEM, built 2026-12-13) |
+| 9 Correlation, scoring, fleet | **Mostly done**: seven joined findings, the fleet comparison (2026-12-15), score (redone 2026-12-12), baseline, allowlist, timeline, ATT&CK map; run on a real PC 2026-12-12 | a real fleet to try the comparison on (`fleet`, built 2026-12-15; `--jsonl` built 2026-12-13) |
 | 10 Release | **Not started**, except the Defender finding and the allowlisting decision | signing, security-team notes, other kinds of machine, performance record |
 
 **Are we on track?** Against the owner's original nine-item list (2026-12-06), on 2026-12-09:
@@ -123,7 +123,7 @@ Windows boxes.
 | Build | Native Windows x64 `.exe`, Rust, `windows-sys` crate. Not an APE: Windows-only, many Win32 calls. `x86_64-pc-windows-gnu` is installed on the build machine. | proposed |
 | Dependencies | As few as possible; each crate gets a written reason (same rule as rcalink). | holds: one crate, `windows-sys`; a few Windows functions are declared by hand rather than adding features |
 | Changes to the box | None, except its own output files. No LSASS access, no hive loading, no service or driver install. | fixed |
-| Secrets | Reports where a credential is, its kind and owner. Never the value. | fixed |
+| Secrets | Reports where a credential is, its kind and owner. Never the value. | fixed. 2026-12-15: a stored command line broke this (a service started with `--key VALUE` was written out whole); such values are now taken out before anything is judged or written, and a test on the real machine holds it |
 | Network | None by default. The optional AD query (`--ad`) is the only traffic. | holds; `--ad` not built. 2026-12-09: the known-bad driver list is built in for this reason, no online lookups |
 | Rights | Runs elevated or not; every section lists what it skipped and why. | fixed |
 | Minimum Windows | Windows 10 1809 / Server 2019 and later; ARM64 Windows through x64 emulation. | proposed |
@@ -427,7 +427,9 @@ shortcut points (the shortcut file is read: location block, environment-variable
 its list of shell items), and StartupApproved (an entry switched off in the startup list is
 marked and left out of the findings). COM class overrides and PowerShell profiles were built
 earlier.
-NOT BUILT: shell extensions, Winsock providers, BITS jobs as persistence, Group Policy logon
+BUILT 2026-12-15: shell extensions (icon-overlay and right-click-menu handlers, one entry per
+library) and Winsock providers (name-lookup and protocol providers, both catalogs).
+NOT BUILT: BITS jobs as persistence, Group Policy logon
 scripts, the filters and bindings of WMI
 subscriptions, process environment. BUILT 2026-12-13: what starts each task (its triggers),
 whether it signs in with a stored password (`HF-PERS-TASK-STORED-PASSWORD`, High when the
@@ -705,8 +707,11 @@ BUILT 2026-12-10 (`src/score.rs`, `src/baseline.rs`, `src/allow.rs`; not yet run
 - `--allow`: known-good items, with every suppression listed in the run record.
 - BUILT 2026-12-13: `--jsonl`, one JSON object per line (run, finding, section, record,
   timeline, attack), each with the host and the run's start time, for a SIEM.
-- NOT BUILT: `fleet_run` check: per-box JSON files compared across boxes; rare items (one box only)
-  marked.
+- BUILT 2026-12-15 (`src/fleet.rs`, command `fleet PATH...`): the JSON reports of many machines
+  compared: machines worst first, each finding with the machines that have it, and what few
+  machines have (compared among machines that ran with the same rights, with machine names,
+  user folders, version numbers and random ports taken out of what is compared). Rare items
+  marked. Run on real reports of one PC only; a real fleet has not been seen.
 - JSON schema documented for RCALink.
 
 ### Phase 10: release readiness

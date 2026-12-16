@@ -283,6 +283,13 @@ pub fn collect(days: u32, errors: &mut Vec<String>) -> Facts {
         }
     }
     f.now = crate::clock::iso(crate::clock::unix_now());
+    // A service path, task action or command in an event can carry a key or password: the
+    // value is taken out before anything is judged or written.
+    for e in f.events.iter_mut() {
+        for (_, value) in e.data.iter_mut() {
+            *value = crate::model::command_without_secrets(value);
+        }
+    }
     f
 }
 

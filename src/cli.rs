@@ -18,6 +18,10 @@ Use it only on machines you are authorized to examine.
   HuntFacts.exe probe sig FILE...   how each file is signed, by whom, and whether this box trusts it
   HuntFacts.exe probe acl PATH...   who below administrator level can change each file or folder
   HuntFacts.exe probe hash FILE...  SHA-256 of each file
+  HuntFacts.exe fleet PATH...       compare the JSON reports of many machines (files, or folders
+                                    of them): the machines worst first, each finding with the
+                                    machines that have it, and what only one machine has. Reads
+                                    the reports only; add --json for the comparison as JSON
   HuntFacts.exe --version
 
 Options:
@@ -69,6 +73,8 @@ pub enum Mode {
     Selftest,
     /// Ask one building block about given paths: "sig", "acl" or "hash". Reads only, writes no file.
     Probe,
+    /// Compare the JSON reports of many machines. Reads the reports only.
+    Fleet,
     Run,
 }
 
@@ -95,6 +101,8 @@ pub struct Opts {
     /// Print the tab-separated summary instead of the report for a person.
     pub lines: bool,
     pub probe: Option<(String, Vec<PathBuf>)>,
+    /// For `fleet`: the report files, or folders of them, to compare.
+    pub fleet: Vec<PathBuf>,
     /// A previous HuntFacts JSON file to compare against.
     pub baseline: Option<PathBuf>,
     /// A file of known-good finding ids to suppress.
@@ -112,7 +120,7 @@ fn names(v: &str) -> Vec<String> {
 }
 
 pub fn parse(args: &[String]) -> Result<Opts, String> {
-    let mut o = Opts { mode: Mode::Help, pick: Pick::Quick, skip: vec![], out: None, budget_s: 45, days: 30, json: false, jsonl: false, paths: false, lines: false, probe: None, baseline: None, allow: None, ioc: None, privileged_list: None, ads_full: false };
+    let mut o = Opts { mode: Mode::Help, pick: Pick::Quick, skip: vec![], out: None, budget_s: 45, days: 30, json: false, jsonl: false, paths: false, lines: false, probe: None, fleet: vec![], baseline: None, allow: None, ioc: None, privileged_list: None, ads_full: false };
     if args.first().is_some_and(|a| a == "probe") {
         let kind = args.get(1).map(String::as_str).unwrap_or("");
         if !["sig", "acl", "hash"].contains(&kind) || args.len() < 3 {
@@ -120,6 +128,13 @@ pub fn parse(args: &[String]) -> Result<Opts, String> {
         }
         o.probe = Some((kind.to_string(), args[2..].iter().map(PathBuf::from).collect()));
         return Ok(Opts { mode: Mode::Probe, ..o });
+    }
+    if args.first().is_some_and(|a| a == "fleet") {
+        let paths: Vec<PathBuf> = args[1..].iter().filter(|a| a.as_str() != "--json").map(PathBuf::from).collect();
+        if paths.is_empty() || paths.iter().any(|p| p.to_string_lossy().starts_with("--")) {
+            return Err("fleet takes one or more report files or folders of them, and optionally --json".into());
+        }
+        return Ok(Opts { mode: Mode::Fleet, json: args[1..].iter().any(|a| a == "--json"), fleet: paths, ..o });
     }
     let mut picked = 0;
     let mut i = 0;

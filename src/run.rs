@@ -35,6 +35,47 @@ fn host() -> Host {
     }
 }
 
+/// `fleet PATH...`: the reports named, and every `.json` file directly in a folder named, read
+/// and compared. Nothing is written. Exit 0, or 3 when no report could be read.
+fn fleet(paths: &[PathBuf], json: bool) -> i32 {
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut loaded: Vec<Result<crate::fleet::Machine, String>> = Vec::new();
+    for p in paths {
+        if p.is_dir() {
+            match std::fs::read_dir(p) {
+                Ok(rd) => {
+                    let mut inside: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|f| f.is_file() && f.extension().is_some_and(|x| x.eq_ignore_ascii_case("json"))).collect();
+                    inside.sort();
+                    files.extend(inside);
+                }
+                Err(e) => loaded.push(Err(format!("{}: {e}", p.display()))),
+            }
+        } else {
+            files.push(p.clone());
+        }
+    }
+    for file in files {
+        let shown = file.display().to_string();
+        // A report is a few megabytes at most; anything far larger is not one.
+        loaded.push(match std::fs::metadata(&file) {
+            Ok(m) if m.len() > 256 * 1024 * 1024 => Err(format!("{shown}: too large to be a report ({} bytes)", m.len())),
+            Ok(_) => std::fs::read(&file).map_err(|e| format!("{shown}: {e}")).and_then(|bytes| crate::fleet::load(&String::from_utf8_lossy(&bytes), &shown)),
+            Err(e) => Err(format!("{shown}: {e}")),
+        });
+    }
+    let fleet = crate::fleet::gather(loaded);
+    if json {
+        println!("{}", fleet.to_json().pretty());
+    } else {
+        print!("{}", fleet.report());
+    }
+    if fleet.machines.is_empty() {
+        3
+    } else {
+        0
+    }
+}
+
 #[cfg(not(windows))]
 fn host() -> Host {
     Host { name: "not-windows".into(), user: "unknown".into(), user_sid: None, elevated: None, os: format!("{} (not Windows: development build)", std::env::consts::OS), tool_sha256: None }
@@ -327,6 +368,7 @@ pub fn main(args: &[String]) -> i32 {
             0
         }
         Mode::Selftest => crate::selftest::run(),
+        Mode::Fleet => fleet(&o.fleet, o.json),
         Mode::Probe => {
             let (kind, paths) = o.probe.as_ref().expect("parse sets probe with Mode::Probe");
             probe(kind, paths)
@@ -464,5 +506,34 @@ mod tests {
         let windows = crate::win::proof::ps(&format!("$n = @{{ run = 0; finding = 0; section = 0; record = 0 }}; $all = 0; foreach ($l in [IO.File]::ReadAllLines('{}', [Text.Encoding]::UTF8)) {{ $o = $l | ConvertFrom-Json; $all++; if ($n.ContainsKey($o.line)) {{ $n[$o.line]++ }} }}; '{{0}}|{{1}}|{{2}}|{{3}}|{{4}}' -f $all, $n.run, $n.finding, $n.section, $n.record", file.display()));
         std::fs::remove_file(&file).unwrap();
         assert_eq!(windows, format!("{}|1|{}|4|{records}", parsed.len(), report.findings.len()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn nothing_written_holds_a_secret_from_a_command_line() {
+        // A real run of the sections that keep stored commands (what starts by itself, and the
+        // events that name service paths and task actions). In every value it would write (each
+        // record field and each finding, before they are laid out as lines or wrapped), taking
+        // secret option values out a second time changes nothing: none is left in.
+        use crate::json::Json;
+        fn strings(v: &Json, out: &mut Vec<String>) {
+            match v {
+                Json::Str(s) => out.push(s.clone()),
+                Json::Arr(a) => a.iter().for_each(|x| strings(x, out)),
+                Json::Obj(o) => o.iter().for_each(|(_, x)| strings(x, out)),
+                _ => {}
+            }
+        }
+        let o = opts(&["--only", "persistence,events,software", "--budget", "120"]);
+        let report = collect(&o, &["--only".into(), "persistence,events,software".into()], &select(&o, sections::ALL).unwrap(), Inputs::default());
+        let mut all = Vec::new();
+        strings(&report.to_json(), &mut all);
+        assert!(all.len() > 500, "{}", all.len());
+        let left: Vec<&String> = all.iter().filter(|s| s.lines().any(|l| crate::model::command_without_secrets(l) != l)).collect();
+        // On a failure only the line as it would be after the value is taken out is shown: never the value.
+        let shown: Vec<String> = left.iter().flat_map(|s| s.lines()).filter(|l| crate::model::command_without_secrets(l) != *l).take(6).map(|l| crate::model::command_without_secrets(l).chars().take(160).collect()).collect();
+        assert!(left.is_empty(), "{} text(s) still hold a value that looks like a secret; such lines, after taking it out: {shown:#?}", left.len());
+        // And the check is not blind: a line with a key in it is one it would catch.
+        assert_ne!(crate::model::command_without_secrets("agent.exe --key abcdefgh12345678"), "agent.exe --key abcdefgh12345678");
     }
 }

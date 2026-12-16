@@ -385,6 +385,63 @@ mod tests {
     }
 
     #[test]
+    fn winsock_providers_agree_with_windows() {
+        // netsh's own listing of the Winsock catalogs. For the protocol providers it names the
+        // library: compared with the libraries this tool read from the catalogs' registry
+        // entries (by file name and by whether the path is Windows' own, since this tool also
+        // turns System32 into SysWOW64 for the 32-bit catalog). For the name-lookup providers it
+        // names no library, only how many there are, their descriptions and which are active.
+        let out = Command::new(system32("netsh.exe")).args(["winsock", "show", "catalog"]).output().expect("netsh");
+        assert!(out.status.success());
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let root = std::env::var("SystemRoot").unwrap().to_lowercase();
+        let shape = |path: &str| {
+            let p = crate::harden::expand(path.trim(), &|n| std::env::var(n).ok()).to_lowercase();
+            format!("{}|{}", p.rsplit('\\').next().unwrap_or(""), if p.starts_with(&root) { "windows" } else { p.as_str() })
+        };
+        let value = |l: &str| l.split_once(':').map(|x| x.1.trim().to_string());
+        let paths: BTreeSet<String> = text.lines().filter(|l| l.trim_start().starts_with("Provider Path")).filter_map(|l| value(l).map(|v| shape(&v))).collect();
+        let mut errors = Vec::new();
+        let f = crate::win::persist::collect(&crate::clock::Budget::new(120), &mut errors);
+        let ours: Vec<&crate::persist::Autorun> = f.autoruns.iter().filter(|a| a.kind == "winsock provider").collect();
+        let protocols: BTreeSet<String> = ours.iter().filter(|a| a.name.starts_with("network protocols:")).map(|a| shape(&a.target)).collect();
+        assert_eq!(protocols, paths);
+        assert!(protocols.iter().any(|p| p.starts_with("mswsock.dll|")), "{protocols:?}");
+        // How many protocols each library provides adds up to netsh's entries.
+        let counted: usize = ours.iter().filter_map(|a| a.name.strip_prefix("network protocols: ")).filter_map(|n| n.split(' ').next()?.parse::<usize>().ok()).sum();
+        assert_eq!(counted, text.lines().filter(|l| l.trim_start().starts_with("Provider Path")).count());
+        let lookups: Vec<&&crate::persist::Autorun> = ours.iter().filter(|a| a.name.starts_with("name lookups:")).collect();
+        assert_eq!(lookups.len(), text.lines().filter(|l| l.trim().starts_with("Name Space Provider Entry")).count());
+        assert_eq!(lookups.iter().filter(|a| a.enabled).count(), text.lines().filter(|l| l.trim_start().starts_with("Active:") && value(l).as_deref() == Some("1")).count());
+        // A provider that carries its own name (not a pointer into a library) is described the same by netsh.
+        let descriptions: BTreeSet<String> = text.lines().filter(|l| l.trim_start().starts_with("Description:")).filter_map(value).collect();
+        for a in lookups.iter().filter(|a| !a.name.to_lowercase().contains(".dll")) {
+            let name = a.name.trim_start_matches("name lookups: ").trim_end_matches(" (for 32-bit programs)");
+            assert!(descriptions.contains(name), "netsh has no name-lookup provider described as '{name}': {descriptions:?}");
+        }
+        // Windows' own providers are found as files and are signed as Windows'.
+        let base = ours.iter().find(|a| a.target.to_lowercase().ends_with(r"\system32\mswsock.dll")).expect("the base provider");
+        assert!(base.exists == Some(true) && crate::persist::windows_signed(base.signature, base.signer.as_deref()), "{base:?}");
+    }
+
+    #[test]
+    fn shell_extensions_agree_with_windows() {
+        // The machine's icon-overlay and right-click-menu handlers whose class names a library,
+        // listed by PowerShell from the same keys, against the libraries this tool lists.
+        let script = "function Lib($id) { foreach ($k in \"HKLM:\\SOFTWARE\\Classes\\CLSID\\$id\\InprocServer32\", \"HKLM:\\SOFTWARE\\WOW6432Node\\Classes\\CLSID\\$id\\InprocServer32\") { $v = (Get-Item -LiteralPath $k -ErrorAction SilentlyContinue); if ($v) { $d = $v.GetValue('', $null, 'DoNotExpandEnvironmentNames'); if ($d -and $d.Trim()) { return $d } } }; return $null }; \
+            $o = 'SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ShellIconOverlayIdentifiers'; \
+            foreach ($k in \"HKLM:\\$o\", \"HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ShellIconOverlayIdentifiers\") { Get-ChildItem -LiteralPath $k -ErrorAction SilentlyContinue | ForEach-Object { $id = $_.GetValue(''); if ($id) { $l = Lib $id.Trim(); if ($l) { $l } } } }; \
+            foreach ($c in '*', 'AllFilesystemObjects', 'Directory', 'Directory\\Background', 'Folder', 'Drive') { $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey(\"SOFTWARE\\Classes\\$c\\shellex\\ContextMenuHandlers\"); if ($k) { foreach ($n in $k.GetSubKeyNames()) { $v = $k.OpenSubKey($n).GetValue(''); $id = if ($v -and \"$v\".Trim().StartsWith('{')) { \"$v\".Trim() } elseif ($n.StartsWith('{')) { $n } else { $null }; if ($id) { $l = Lib $id; if ($l) { $l } } } } }";
+        let expand = |s: &str| crate::harden::expand(s.trim().trim_matches('"'), &|n| std::env::var(n).ok()).to_lowercase();
+        let windows: BTreeSet<String> = ps_lines(&format!("[Console]::OutputEncoding = [Text.Encoding]::UTF8; {script}")).iter().map(|l| expand(l)).collect();
+        let mut errors = Vec::new();
+        let f = crate::win::persist::collect(&crate::clock::Budget::new(120), &mut errors);
+        let ours: BTreeSet<String> = f.autoruns.iter().filter(|a| a.kind == "shell extension" && a.scope == "machine").map(|a| expand(&a.command)).collect();
+        assert_eq!(ours, windows);
+        assert!(!ours.is_empty(), "every Windows has shell extensions of its own");
+    }
+
+    #[test]
     fn open_connections_agree_with_windows() {
         // netstat before and after this tool reads the table: every connection netstat shows as
         // established both times, to another machine, must be in what this tool read. The key

@@ -99,6 +99,15 @@ pub fn is_remote_tool(name: &str) -> bool {
     matches(name, REMOTE)
 }
 
+/// Remote management products whose own name is an everyday word, told by who made them.
+const REMOTE_MAKERS: &[&str] = &["level software"];
+
+/// Remote access or management software, by the program's name or, where the name is an
+/// everyday word, by its maker.
+pub fn is_remote_program(name: &str, publisher: &str) -> bool {
+    is_remote_tool(name) || REMOTE_MAKERS.iter().any(|m| publisher.to_lowercase().contains(m))
+}
+
 pub fn is_intruder_tool(name: &str) -> bool {
     matches(name, INTRUDER)
 }
@@ -198,7 +207,7 @@ pub fn judge(f: &Facts) -> Vec<Finding> {
             "T1574",
         ));
     }
-    let remote: Vec<String> = f.programs.iter().filter(|p| is_remote_tool(&p.name)).map(|p| format!("{} [{}]", label(p), p.scope)).collect();
+    let remote: Vec<String> = f.programs.iter().filter(|p| is_remote_program(&p.name, &p.publisher)).map(|p| format!("{} [{}]", label(p), p.scope)).collect();
     if !remote.is_empty() {
         out.push(finding(
             "HF-SW-REMOTE-ACCESS",
@@ -338,6 +347,13 @@ mod tests {
         assert!(in_store_folders(r"C:\Windows\SystemApps\X") && in_store_folders(r"D:\Program Files\WindowsApps\Y") && !in_store_folders(r"C:\Program Files\Other\Z") && !in_store_folders(""));
         assert!(own_folder(r"C:\Vendor") && own_folder(r"C:\Program Files\X") && !own_folder(r"C:\") && !own_folder(r"C:\Program Files (x86)\") && !own_folder(r"C:\Users"));
         assert_eq!(listed((0..20).map(|i| format!("p{i:02}")).collect(), 2), "p00; p01; and 18 more (see the PROGRAM lines)");
+    }
+
+    #[test]
+    fn remote_management_by_name_or_maker() {
+        // A product whose name is an everyday word is told by its maker.
+        assert!(is_remote_program("Level", "Level Software, Inc.") && is_remote_program("AnyDesk", "") && is_remote_program("TightVNC 2.8", "GlavSoft"));
+        assert!(!is_remote_program("Level Editor", "Some Games Ltd") && !is_remote_program("Spirit Level", "") && !is_remote_program("7-Zip", "Igor Pavlov"));
     }
 
     #[test]

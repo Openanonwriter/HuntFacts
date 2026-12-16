@@ -1268,7 +1268,7 @@ mod tests {
         assert!(default_share("d$") && !default_share("Data$") && !default_share("Scans"));
         // Port forwarding, the hosts file, proxies and mapped drives.
         assert_eq!(hosts_line("127.0.0.1   localhost   # the usual"), Some(("127.0.0.1".into(), "localhost".into())));
-        assert_eq!((hosts_line("# 102.54.94.97 rhino.acme.com"), hosts_line("   "), hosts_line("10.0.0.1")), (None, None, None));
+        assert_eq!((hosts_line("# 102.54.94.97 rhino.acme.com"), hosts_line("   "), hosts_line("10.1.2.3")), (None, None, None));
         let net2 = Facts { port_proxy: vec!["0.0.0.0:8443 -> 10.0.0.5:3389".into()], hosts: vec![("0.0.0.0".into(), "www.windowsupdate.com update.microsoft.com".into()), ("10.0.0.9".into(), "nas.home".into())], proxies: vec![("user S-1-5-21-1-2-3-1001".into(), "proxy 10.0.0.2:8080".into())], mapped_drives: vec![("S-1-5-21-1-2-3-1001".into(), "Z".into(), r"\\nas\share".into())], ..tight.clone() };
         assert_eq!(judge(&net2).iter().map(|x| (x.id, x.severity)).collect::<Vec<_>>(), [("HF-LAT-PORT-PROXY", Severity::Medium), ("HF-LAT-HOSTS-SECURITY", Severity::Medium), ("HF-LAT-HOSTS-ENTRIES", Severity::Info), ("HF-LAT-PROXY", Severity::Info), ("HF-LAT-MAPPED-DRIVES", Severity::Info)]);
         assert!(in_order(&tight).iter().any(|x| x.0 == "Port forwarding") && !in_order(&net2).iter().any(|x| matches!(x.0, "Port forwarding" | "Hosts file" | "Proxy")));

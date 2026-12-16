@@ -495,7 +495,7 @@ mod tests {
         d.signature_time = Some(NOW - 9 * 86_400);
         d.signature_version = Some("1.2.3.4".into());
         d.network_protection = Setting::default();
-        f.exclusions = Some(vec![ex("path", r"D:\build"), ex("extension", "obj"), ex("ip", "10.0.0.1")]);
+        f.exclusions = Some(vec![ex("path", r"D:\build"), ex("extension", "obj"), ex("ip", "10.1.2.3")]);
         let got = judge(&f, NOW);
         let by = |id: &str| got.iter().find(|x| x.id == id).unwrap_or_else(|| panic!("{id} missing: {got:?}"));
         let r = by("HF-DEF-REALTIME-OFF");
@@ -559,7 +559,7 @@ mod tests {
         assert_eq!(why("process", "powershell.exe"), "named without a folder: any program of that name, wherever it is; a program that runs other code: whatever it is told to run goes unscanned");
         assert_eq!(why("process", r"C:\Program Files\Vendor\agent.exe"), "");
         assert_eq!(why("process", "backup.exe"), "named without a folder: any program of that name, wherever it is");
-        assert_eq!(why("ip", "10.0.0.1"), "");
+        assert_eq!(why("ip", "10.1.2.3"), "");
 
         let mut f = healthy();
         let mut open = ex("path", r"D:\build");
